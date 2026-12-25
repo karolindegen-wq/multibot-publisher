@@ -1,0 +1,67 @@
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+UPLOAD_DIR = DATA_DIR / "uploads"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = Path(os.getenv("DB_PATH", str(DATA_DIR / "caption_studio.db")))
+
+# AI Provider configuration: "auto", "gemini", "openai", or "mock"
+AI_PROVIDER = os.getenv("AI_PROVIDER", "auto").strip().lower()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+
+# Google Sheets configuration (matches sibling multiBot defaults)
+SHEET_NAME = os.getenv("SHEET_NAME", "ContentCalendar").strip()
+SCHEDULER_TAB = os.getenv("SCHEDULER_TAB", "MultiPlatform_Scheduler").strip()
+HEADER_ROW = int(os.getenv("SHEET_HEADER_ROW", "7"))
+GOOGLE_CREDS_FILE = os.getenv("GOOGLE_CREDS_FILE", "credentials.json").strip()
+GOOGLE_CREDS_JSON = os.getenv("GOOGLE_CREDS_JSON", "").strip()
+
+# Public base URL (e.g., https://your-app.onrender.com) for automatic OAuth callback
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+# TikTok Sandbox / Content Posting API v2
+TT_CLIENT_KEY = os.getenv("TT_CLIENT_KEY", "").strip()
+TT_CLIENT_SECRET = os.getenv("TT_CLIENT_SECRET", "").strip()
+TT_REDIRECT_URI = os.getenv("TT_REDIRECT_URI", "").strip()
+TT_ACCESS_TOKEN = os.getenv("TT_ACCESS_TOKEN", "").strip()
+TT_REFRESH_TOKEN = os.getenv("TT_REFRESH_TOKEN", "").strip()
+TT_PRIVACY_LEVEL = os.getenv("TT_PRIVACY_LEVEL", "SELF_ONLY").strip()
+
+# Default platforms matching multiBot adapters
+SUPPORTED_PLATFORMS = [
+    ("instagram", "Instagram", 2200),
+    ("facebook", "Facebook", 63206),
+    ("tiktok", "TikTok", 2200),
+    ("twitter", "Twitter / X", 280),
+    ("linkedin", "LinkedIn", 3000),
+    ("pinterest", "Pinterest", 500),
+    ("threads", "Threads", 500),
+    ("snapchat", "Snapchat", 250),
+    ("youtube", "YouTube", 5000),
+]
+
+
+def resolve_active_provider() -> str:
+    """Resolve which AI provider will actually execute based on config and keys."""
+    if AI_PROVIDER == "mock":
+        return "mock"
+    if AI_PROVIDER == "gemini":
+        return "gemini" if GEMINI_API_KEY else "mock"
+    if AI_PROVIDER == "openai":
+        return "openai" if OPENAI_API_KEY else "mock"
+    # auto
+    if GEMINI_API_KEY:
+        return "gemini"
+    if OPENAI_API_KEY:
+        return "openai"
+    return "mock"

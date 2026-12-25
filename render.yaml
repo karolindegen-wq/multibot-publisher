@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: multibot-caption-studio
+    runtime: docker
+    plan: free
+    region: oregon
+    autoDeploy: true
+    envVars:
+      - key: AI_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: SHEET_NAME
+        value: ContentCalendar
+      - key: SCHEDULER_TAB
+        value: MultiPlatform_Scheduler
+      - key: SHEET_HEADER_ROW
+        value: "7"
+      - key: TT_PRIVACY_LEVEL
+        value: SELF_ONLY
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GOOGLE_CREDS_JSON
+        sync: false
+      - key: TT_CLIENT_KEY
+        sync: false
+      - key: TT_CLIENT_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false

@@ -1,0 +1,503 @@
+from contextlib import asynccontextmanager
+import shutil
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import ai_engine
+import config
+import database
+import guardrails
+import media_converter
+import seed_data
+import sheets_service
+import sync_helper
+import tiktok_service
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    database.init_db()
+    yield
+
+
+app = FastAPI(title="AI Caption Studio", version="1.0.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class ProductCreateRequest(BaseModel):
+    post_id: str = Field(..., min_length=1)
+    platform: str = "instagram"
+    format: str = "Post"
+    scheduled_time: str = ""
+    sheet_status: str = "PENDING"
+    media_drive_url: str = ""
+    media_direct_url: str = ""
+    original_title: str = ""
+    original_description: str = ""
+    original_hashtags: str = ""
+    original_caption_long: str = ""
+
+
+class GenerateRequest(BaseModel):
+    mode: str = Field(..., pattern="^(improve_existing|generate_from_image|generate_everything)$")
+    provider: Optional[str] = None
+
+
+class SaveVersionRequest(BaseModel):
+    title: str = ""
+    description: str = ""
+    hashtags: str = ""
+    caption_long: str = ""
+    platform_captions: dict[str, str] = Field(default_factory=dict)
+    image_analysis: dict[str, Any] = Field(default_factory=dict)
+    discrepancies: list[dict[str, Any]] = Field(default_factory=list)
+    change_summary: str = "Manual edit saved in AI Caption Studio"
+    approve_for_publishing: bool = False
+
+
+class PushSheetRequest(BaseModel):
+    overwrite_original: bool = False
+
+
+@app.get("/", response_class=HTMLResponse)
+def serve_ui():
+    index_file = STATIC_DIR / "index.html"
+    return index_file.read_text(encoding="utf-8")
+
+
+@app.get("/api/status")
+def get_status():
+    return {
+        "ai_provider_configured": config.AI_PROVIDER,
+        "ai_provider_active": config.resolve_active_provider(),
+        "gemini_configured": bool(config.GEMINI_API_KEY),
+        "openai_configured": bool(config.OPENAI_API_KEY),
+        "gemini_model": config.GEMINI_MODEL,
+        "openai_model": config.OPENAI_MODEL,
+        "sheet_name": config.SHEET_NAME,
+        "scheduler_tab": config.SCHEDULER_TAB,
+        "header_row": config.HEADER_ROW,
+        "creds_file_exists": sheets_service._has_google_creds(),
+        "public_base_url": config.PUBLIC_BASE_URL,
+        "db_path": str(config.DB_PATH),
+        "platforms": [
+            {"key": k, "label": label, "max_chars": max_c}
+            for k, label, max_c in config.SUPPORTED_PLATFORMS
+        ],
+    }
+
+
+@app.get("/api/products")
+def api_list_products(filter: str = Query("all")):
+    items = database.list_products()
+    if filter == "discrepancy":
+        items = [i for i in items if i.get("latest_has_discrepancy") or i.get("active_has_discrepancy")]
+    elif filter == "approved":
+        items = [i for i in items if i.get("active_source") in ("ai_improved", "user_edited")]
+    elif filter == "missing":
+        items = [i for i in items if i.get("missing_original")]
+    elif filter == "original":
+        items = [i for i in items if i.get("active_source") == "original"]
+    return {"products": items}
+
+
+@app.post("/api/products")
+def api_create_product(req: ProductCreateRequest):
+    try:
+        product = database.upsert_original_product(req.model_dump())
+        return {"product": product}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/products/{product_id}")
+def api_get_product(product_id: int):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return {"product": product}
+
+
+@app.get("/api/products/{product_id}/image")
+def api_get_product_image(product_id: int):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    # 1. Local uploaded or already-cached Drive image
+    img_path = product.get("local_image_path") or ""
+    if img_path and Path(img_path).exists():
+        return FileResponse(img_path)
+
+    # 2. Fetch & cache Google Drive image via credentials.json
+    if product.get("media_drive_url"):
+        cached = sheets_service.cache_drive_image_to_disk(product)
+        if cached and Path(cached).exists():
+            return FileResponse(cached)
+
+    # 3. Direct image URL redirect/proxy if available
+    direct = (product.get("media_direct_url") or "").strip()
+    if direct.startswith(("http://", "https://")):
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url=direct)
+
+    raise HTTPException(status_code=404, detail="No image available for this product (check Drive URL or upload an image).")
+
+
+@app.post("/api/products/{product_id}/image")
+async def api_upload_product_image(product_id: int, file: UploadFile = File(...)):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    ext = Path(file.filename or "image.png").suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        raise HTTPException(status_code=400, detail="Unsupported image format. Use PNG, JPG, WEBP, or GIF.")
+
+    safe_post_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in product["post_id"])
+    dest = config.UPLOAD_DIR / f"{safe_post_id}_{product_id}{ext}"
+    with dest.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    database.update_product_image(product_id, str(dest))
+    return {"product": database.get_product_detail(product_id), "image_path": str(dest)}
+
+
+@app.post("/api/products/{product_id}/generate")
+def api_generate(product_id: int, req: GenerateRequest):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    generated = ai_engine.generate_content(
+        product=product,
+        mode=req.mode,
+        preferred_provider=req.provider,
+    )
+    version = database.save_version(
+        product_id=product_id,
+        mode=generated["mode"],
+        provider=generated["provider"],
+        model_name=generated["model_name"],
+        title=generated["title"],
+        description=generated["description"],
+        hashtags=generated["hashtags"],
+        caption_long=generated["caption_long"],
+        platform_captions=generated["platform_captions"],
+        image_analysis=generated["image_analysis"],
+        discrepancies=generated["discrepancies"],
+        guardrail_notes=generated["guardrail_notes"],
+        change_summary=generated["change_summary"],
+        approve_for_publishing=False,  # Never auto-overwrite active/original without explicit save/approve
+    )
+    return {
+        "version": version,
+        "product": database.get_product_detail(product_id),
+        "fallback_error": generated.get("fallback_error", ""),
+    }
+
+
+@app.post("/api/products/{product_id}/versions/save")
+def api_save_manual_version(product_id: int, req: SaveVersionRequest):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    guardrail_notes = guardrails.verify_factual_preservation(
+        original_title=product.get("original_title", ""),
+        original_description=product.get("original_description", ""),
+        improved_title=req.title,
+        improved_description=req.description,
+        improved_caption_long=req.caption_long,
+        mode="manual_edit",
+    )
+
+    version = database.save_version(
+        product_id=product_id,
+        mode="manual_edit",
+        provider="user",
+        model_name="manual-editor",
+        title=req.title,
+        description=req.description,
+        hashtags=req.hashtags,
+        caption_long=req.caption_long,
+        platform_captions=req.platform_captions,
+        image_analysis=req.image_analysis,
+        discrepancies=req.discrepancies,
+        guardrail_notes=guardrail_notes,
+        change_summary=req.change_summary,
+        approve_for_publishing=req.approve_for_publishing,
+    )
+    return {
+        "version": version,
+        "product": database.get_product_detail(product_id),
+    }
+
+
+@app.post("/api/products/{product_id}/versions/{version_id}/approve")
+def api_approve_version(product_id: int, version_id: int):
+    try:
+        product = database.approve_existing_version(product_id, version_id)
+        return {"product": product}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/products/{product_id}/revert-original")
+def api_revert_original(product_id: int):
+    try:
+        product = database.revert_to_original(product_id)
+        return {"product": product}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/products/{product_id}/publish-preview")
+def api_publish_preview(product_id: int):
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    resolved = sync_helper.resolve_publish_payload(
+        {
+            "Post_ID": product["post_id"],
+            "Platform": product["platform"],
+            "Content_Title": product["original_title"],
+            "Description": product["original_description"],
+            "Hashtags": product["original_hashtags"],
+            "Caption_Long": product["original_caption_long"],
+        },
+        log_access=False,
+    )
+    return {"resolved": resolved}
+
+
+@app.get("/api/sheets/tabs")
+def api_list_sheet_tabs():
+    try:
+        return {"tabs": sheets_service.list_sheet_tabs(), "default_tab": config.SCHEDULER_TAB}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sheets/sync")
+def api_sync_sheets(tab: Optional[str] = Query(None)):
+    try:
+        return sheets_service.sync_from_google_sheet(tab_name=tab)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/products/{product_id}/push-sheet")
+def api_push_sheet(product_id: int, req: PushSheetRequest):
+    try:
+        return sheets_service.push_active_version_to_sheet(
+            product_id=product_id,
+            overwrite_original=req.overwrite_original,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/demo/seed")
+def api_seed_demo():
+    created = seed_data.load_demo_products()
+    return {"seeded": created, "products": database.list_products()}
+
+
+@app.get("/api/logs")
+def api_get_logs(limit: int = Query(30, ge=1, le=200)):
+    return {"logs": database.get_publishing_logs(limit=limit)}
+
+
+# --- TikTok Sandbox OAuth & Publishing ---
+
+class TikTokAuthUrlRequest(BaseModel):
+    redirect_uri: Optional[str] = None
+    scopes: str = "user.info.basic,video.publish,video.upload"
+
+
+class TikTokExchangeRequest(BaseModel):
+    code_or_url: str
+    redirect_uri: Optional[str] = None
+
+
+class TikTokPublishRequest(BaseModel):
+    product_id: Optional[int] = None
+    media_type: str = Field("photo_as_video", pattern="^(photo_as_video|inbox_draft|photo|video)$")
+    media_url: str = ""
+    video_path: str = ""
+    title: str = ""
+    description: str = ""
+    hashtags: str = ""
+    privacy_level: Optional[str] = None
+    duration_seconds: int = Field(5, ge=2, le=30)
+
+
+@app.get("/api/tiktok/status")
+def api_tiktok_status():
+    st = tiktok_service.get_status()
+    st["default_redirect_uri"] = (
+        f"{config.PUBLIC_BASE_URL}/api/tiktok/callback"
+        if config.PUBLIC_BASE_URL
+        else (config.TT_REDIRECT_URI or "")
+    )
+    return st
+
+
+@app.get("/api/tiktok/creator-info")
+def api_tiktok_creator_info():
+    try:
+        return {"creator": tiktok_service.fetch_creator_info()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tiktok/auth-url")
+def api_tiktok_auth_url(req: TikTokAuthUrlRequest):
+    try:
+        return tiktok_service.build_auth_url(redirect_uri=req.redirect_uri, scopes=req.scopes)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/tiktok/callback")
+def api_tiktok_callback(code: str = Query(""), error: str = Query(""), state: str = Query("")):
+    if error or not code:
+        return RedirectResponse(url=f"/?tiktok=error&msg={error or 'missing_code'}")
+    try:
+        tiktok_service.exchange_code_for_token(code)
+        return RedirectResponse(url="/?tiktok=connected")
+    except Exception as exc:
+        from urllib.parse import quote
+        return RedirectResponse(url=f"/?tiktok=error&msg={quote(str(exc)[:180])}")
+
+
+@app.post("/api/tiktok/exchange")
+def api_tiktok_exchange(req: TikTokExchangeRequest):
+    try:
+        return tiktok_service.exchange_code_for_token(req.code_or_url, redirect_uri=req.redirect_uri)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/tiktok/publish")
+def api_tiktok_publish(req: TikTokPublishRequest):
+    try:
+        title = req.title
+        desc = req.description
+        tags = req.hashtags
+        media_url = req.media_url
+        product = None
+        if req.product_id is not None:
+            product = database.get_product_detail(req.product_id)
+            if not product:
+                raise HTTPException(status_code=404, detail="Product not found")
+            resolved = sync_helper.resolve_publish_payload(
+                {
+                    "Post_ID": product["post_id"],
+                    "Platform": "tiktok",
+                    "Content_Title": product["original_title"],
+                    "Description": product["original_description"],
+                    "Hashtags": product["original_hashtags"],
+                    "Caption_Long": product["original_caption_long"],
+                }
+            )
+            title = title or resolved["title"]
+            desc = desc or resolved["platform_caption"] or resolved["description"]
+            tags = tags or resolved["hashtags"]
+            media_url = media_url or product.get("media_direct_url", "")
+
+        if req.media_type == "photo":
+            return tiktok_service.publish_photo_from_url(
+                image_url=media_url,
+                title=title,
+                description=desc,
+                hashtags=tags,
+                privacy_level=req.privacy_level,
+            )
+
+        video_path = req.video_path
+        if req.media_type in ("photo_as_video", "inbox_draft"):
+            if not video_path:
+                if not product:
+                    raise HTTPException(status_code=400, detail="product_id (or video_path) is required.")
+                img_path = product.get("local_image_path") or ""
+                if not img_path or not Path(img_path).exists():
+                    if product.get("media_drive_url"):
+                        img_path = sheets_service.cache_drive_image_to_disk(product) or ""
+                if not img_path or not Path(img_path).exists():
+                    raise HTTPException(status_code=400, detail="No image found to convert for this product.")
+                video_path = media_converter.photo_to_tiktok_mp4(
+                    image_path=img_path,
+                    output_name=product["post_id"],
+                    duration_seconds=req.duration_seconds,
+                )
+
+        if req.media_type == "inbox_draft":
+            res = tiktok_service.publish_video_to_inbox_draft(video_path=video_path)
+        else:
+            caption = "\n\n".join(p.strip() for p in (title, desc, tags) if p and p.strip())
+            res = tiktok_service.publish_video_file(
+                video_path=video_path,
+                caption=caption,
+                privacy_level=req.privacy_level,
+            )
+
+        if product:
+            database.log_publish_action(
+                post_id=product["post_id"],
+                version_id=product.get("active_version_id"),
+                source_used=product.get("active_source", "original"),
+                platform="tiktok",
+                resolved_title=title,
+                action="published_tiktok_draft" if req.media_type == "inbox_draft" else "published_tiktok",
+                details=f"mode={req.media_type}, publish_id={res.get('publish_id')}, privacy={res.get('privacy_level')}",
+            )
+        return {**res, "media_type": req.media_type, "video_path": video_path if req.media_type in ("photo_as_video", "inbox_draft") else ""}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+PUBLIC_SITE_DIR = Path(__file__).resolve().parent / "public_site"
+if PUBLIC_SITE_DIR.exists():
+    app.mount("/site-assets", StaticFiles(directory=str(PUBLIC_SITE_DIR)), name="site-assets")
+
+
+@app.get("/site", response_class=HTMLResponse)
+@app.get("/site/", response_class=HTMLResponse)
+def serve_public_site_home():
+    return (PUBLIC_SITE_DIR / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/site/styles.css")
+def serve_public_site_css():
+    return FileResponse(PUBLIC_SITE_DIR / "styles.css", media_type="text/css")
+
+
+@app.get("/site/privacy", response_class=HTMLResponse)
+@app.get("/site/privacy.html", response_class=HTMLResponse)
+def serve_public_site_privacy():
+    return (PUBLIC_SITE_DIR / "privacy.html").read_text(encoding="utf-8")
+
+
+@app.get("/site/terms", response_class=HTMLResponse)
+@app.get("/site/terms.html", response_class=HTMLResponse)
+def serve_public_site_terms():
+    return (PUBLIC_SITE_DIR / "terms.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/tiktok/publish-status/{publish_id}")
+def api_tiktok_publish_status(publish_id: str):
+    try:
+        return tiktok_service.fetch_publish_status(publish_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

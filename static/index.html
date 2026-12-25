@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Caption Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">AC</div>
+        <div>
+          <h1>AI Caption Studio</h1>
+          <p class="subtitle">Preserve original product truth · Verify with image · Publish automatically</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="providerBadge" class="pill pill-neutral">AI: Loading...</span>
+        <button id="btnTikTokModal" class="btn btn-outline btn-sm">TikTok: Setup</button>
+        <button id="btnSeedDemo" class="btn btn-ghost btn-sm" title="Load 3 sample products with images">Load Demo</button>
+        <select id="sheetTabSelect" class="sheet-tab-select" title="Choose Google Sheet tab to sync">
+          <option value="ALL">All Sheet Tabs</option>
+          <option value="MultiPlatform_Scheduler">MultiPlatform_Scheduler</option>
+          <option value="Sheet1">Sheet1</option>
+        </select>
+        <button id="btnSyncSheet" class="btn btn-secondary btn-sm">Sync Google Sheet</button>
+        <button id="btnAddProduct" class="btn btn-primary btn-sm">+ Add Product</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar: Product Queue -->
+      <aside class="sidebar">
+        <div class="sidebar-controls">
+          <input id="searchInput" type="search" placeholder="Search Post ID, title, platform..." />
+          <div class="filter-chips" id="filterChips">
+            <button data-filter="all" class="chip active">All</button>
+            <button data-filter="discrepancy" class="chip">Flagged</button>
+            <button data-filter="approved" class="chip">Approved</button>
+            <button data-filter="missing" class="chip">Missing Info</button>
+          </div>
+        </div>
+        <div id="productList" class="product-list"></div>
+      </aside>
+
+      <!-- Main Studio Area -->
+      <main class="studio" id="studioMain">
+        <div id="emptyState" class="empty-state">
+          <h2>Select a product to start enhancing</h2>
+          <p>Sync your <strong>ContentCalendar</strong> Google Sheet, add a product manually, or click <strong>Load Demo</strong> to test all three AI modes and discrepancy detection immediately.</p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" onclick="document.getElementById('btnSeedDemo').click()">Load 3 Demo Products</button>
+            <button class="btn btn-secondary" onclick="document.getElementById('btnAddProduct').click()">Add Custom Product</button>
+          </div>
+        </div>
+
+        <div id="editorPane" class="hidden">
+          <!-- Product Meta & 3 Studio Actions -->
+          <section class="card product-header-card">
+            <div class="product-header-top">
+              <div class="image-slot">
+                <img id="productImgPreview" class="product-img hidden" alt="Product preview" />
+                <div id="productImgPlaceholder" class="img-placeholder">No image<br/>attached</div>
+                <label class="upload-label">
+                  Upload Image
+                  <input id="imageUploadInput" type="file" accept="image/*" hidden />
+                </label>
+                <a id="driveLinkBtn" class="drive-link hidden" target="_blank" rel="noopener">Open Drive File ↗</a>
+              </div>
+
+              <div class="product-meta">
+                <div class="meta-row">
+                  <span id="metaPostId" class="post-id">POST-000</span>
+                  <span id="metaPlatform" class="pill pill-blue">instagram</span>
+                  <span id="metaFormat" class="pill pill-neutral">Post</span>
+                  <span id="metaActiveSource" class="pill pill-green">Publishing: Original</span>
+                  <span id="metaDiscrepancy" class="pill pill-amber hidden">Discrepancy Flagged</span>
+                </div>
+                <div class="meta-sub">
+                  <span>Scheduled: <strong id="metaScheduled">Unscheduled</strong></span>
+                  <span>Sheet Status: <strong id="metaSheetStatus">PENDING</strong></span>
+                  <span id="metaAutoNote" class="auto-note">Saved &amp; approved version publishes automatically without manual prompt.</span>
+                </div>
+
+                <!-- The 3 required user control options -->
+                <div class="mode-actions">
+                  <button id="btnImproveExisting" class="btn btn-mode btn-mode-primary" data-mode="improve_existing">
+                    <span class="mode-title">Improve Existing Content</span>
+                    <span class="mode-desc">Enhance title, description &amp; hashtags preserving facts</span>
+                  </button>
+                  <button id="btnGenerateImage" class="btn btn-mode" data-mode="generate_from_image">
+                    <span class="mode-title">Generate From Image</span>
+                    <span class="mode-desc">Create content when existing info is missing</span>
+                  </button>
+                  <button id="btnGenerateEverything" class="btn btn-mode" data-mode="generate_everything">
+                    <span class="mode-title">Generate Everything</span>
+                    <span class="mode-desc">Full alternative marketing version using image + original</span>
+                  </button>
+                </div>
+                <div class="provider-selector-row">
+                  <label>AI Engine:
+                    <select id="providerOverride">
+                      <option value="">Auto (configured in .env)</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="mock">Local Mock / Guardrail Test</option>
+                    </select>
+                  </label>
+                  <span id="generationSpinner" class="spinner-text hidden">Analyzing image &amp; enhancing content...</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Discrepancy Review Banner -->
+          <section id="discrepancyBanner" class="alert alert-warning hidden">
+            <div class="alert-head">
+              <strong>Discrepancy Flagged for Review</strong>
+              <span>Conflicts between original text and product image were NOT silently changed.</span>
+            </div>
+            <div id="discrepancyList" class="alert-list"></div>
+          </section>
+
+          <!-- Fact Preservation Guardrail Notes -->
+          <section id="guardrailBanner" class="alert alert-info hidden">
+            <div class="alert-head">
+              <strong>Fact-Preservation Guardrail Checks</strong>
+            </div>
+            <div id="guardrailList" class="alert-list"></div>
+          </section>
+
+          <!-- Comparison Grid: Original vs AI-Improved / Editable -->
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <h2>Side-by-Side Comparison</h2>
+                <p class="section-sub">Original product data is locked as the primary source of truth. Edit the right panel and approve when ready.</p>
+              </div>
+              <div id="versionBadge" class="version-meta">No AI draft yet</div>
+            </div>
+
+            <div class="compare-grid">
+              <div class="compare-col-head">Original (Google Sheet Source of Truth — Read-Only)</div>
+              <div class="compare-col-head">AI-Improved / Editable Version</div>
+
+              <!-- Title -->
+              <div class="field-box orig-box">
+                <div class="field-label">Content Title <span id="origTitleCount" class="char-meta"></span></div>
+                <div id="origTitle" class="orig-text"></div>
+              </div>
+              <div class="field-box edit-box">
+                <div class="field-label">Content Title <span id="editTitleCount" class="char-meta"></span></div>
+                <input id="editTitle" type="text" placeholder="Improved title will appear here..." />
+              </div>
+
+              <!-- Description -->
+              <div class="field-box orig-box">
+                <div class="field-label">Description <span id="origDescCount" class="char-meta"></span></div>
+                <div id="origDesc" class="orig-text"></div>
+              </div>
+              <div class="field-box edit-box">
+                <div class="field-label">Description <span id="editDescCount" class="char-meta"></span></div>
+                <textarea id="editDesc" rows="4" placeholder="Improved description preserving all confirmed facts..."></textarea>
+              </div>
+
+              <!-- Hashtags -->
+              <div class="field-box orig-box">
+                <div class="field-label">Hashtags</div>
+                <div id="origHashtags" class="orig-text mono"></div>
+              </div>
+              <div class="field-box edit-box">
+                <div class="field-label">Hashtags</div>
+                <input id="editHashtags" type="text" class="mono" placeholder="#relevant #product #hashtags" />
+              </div>
+
+              <!-- Caption_Long -->
+              <div class="field-box orig-box">
+                <div class="field-label">Caption_Long</div>
+                <div id="origCaptionLong" class="orig-text"></div>
+              </div>
+              <div class="field-box edit-box">
+                <div class="field-label">Caption_Long</div>
+                <textarea id="editCaptionLong" rows="5" placeholder="Long-form engaging caption..."></textarea>
+              </div>
+            </div>
+
+            <div class="summary-bar" id="changeSummaryBar"></div>
+
+            <!-- Save / Approve / Revert / Push Actions -->
+            <div class="action-bar">
+              <div class="action-left">
+                <button id="btnSaveDraft" class="btn btn-secondary">Save Draft (Don't Publish Yet)</button>
+                <button id="btnSaveApprove" class="btn btn-success">Save &amp; Approve for Scheduled Publishing</button>
+              </div>
+              <div class="action-right">
+                <button id="btnRevertOriginal" class="btn btn-ghost">Use Original</button>
+                <select id="tiktokPostMode" class="sheet-tab-select" title="TikTok publishing mode">
+                  <option value="inbox_draft">TikTok Draft / Inbox (Public OK)</option>
+                  <option value="photo_as_video">TikTok Direct Post (SELF_ONLY)</option>
+                </select>
+                <button id="btnPostTikTok" class="btn btn-secondary">Post to TikTok</button>
+                <button id="btnPushSheet" class="btn btn-outline">Push to Google Sheet</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Platform-Specific Captions -->
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <h2>Platform-Specific Captions</h2>
+                <p class="section-sub">Generated from the improved information and saved separately with this version.</p>
+              </div>
+              <button id="btnCopyPlatformCap" class="btn btn-ghost btn-sm">Copy Caption</button>
+            </div>
+            <div id="platformTabs" class="platform-tabs"></div>
+            <div class="platform-editor">
+              <div class="platform-meta">
+                <strong id="activePlatformLabel">Instagram</strong>
+                <span id="activePlatformLimit" class="char-meta">0 / 2200 chars</span>
+              </div>
+              <textarea id="platformCaptionText" rows="6" placeholder="Platform-specific caption..."></textarea>
+            </div>
+          </section>
+
+          <!-- Image Analysis & Version History -->
+          <div class="bottom-grid">
+            <section class="card">
+              <h2>Image Analysis (Visible Details Only)</h2>
+              <div id="imageAnalysisBox" class="analysis-grid">
+                <p class="muted">Run any AI mode to inspect visible product attributes and compare them against your original data.</p>
+              </div>
+            </section>
+
+            <section class="card">
+              <h2>Version History</h2>
+              <div id="versionHistory" class="version-list">
+                <p class="muted">No saved AI or edited versions yet. Original content stays preserved separately.</p>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add Product Modal -->
+  <div id="addProductModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Add Product (Original Source of Truth)</h3>
+        <button class="btn-icon" id="closeAddModal">&times;</button>
+      </div>
+      <form id="addProductForm" class="form-stack">
+        <div class="form-row">
+          <label>Post ID *<input name="post_id" required placeholder="POST-201" /></label>
+          <label>Platform
+            <select name="platform">
+              <option value="instagram">Instagram</option>
+              <option value="facebook">Facebook</option>
+              <option value="tiktok">TikTok</option>
+              <option value="twitter">Twitter / X</option>
+              <option value="linkedin">LinkedIn</option>
+              <option value="pinterest">Pinterest</option>
+              <option value="threads">Threads</option>
+              <option value="snapchat">Snapchat</option>
+              <option value="youtube">YouTube</option>
+            </select>
+          </label>
+          <label>Format<input name="format" value="Post" /></label>
+        </div>
+        <div class="form-row">
+          <label>Scheduled Time<input name="scheduled_time" placeholder="2026-12-30 12:00:00" /></label>
+          <label>Direct Image URL (optional)<input name="media_direct_url" placeholder="https://..." /></label>
+        </div>
+        <label>Original Content Title<input name="original_title" placeholder="Leave blank to test Generate From Image" /></label>
+        <label>Original Description<textarea name="original_description" rows="3" placeholder="Confirmed product details, specs, price, condition..."></textarea></label>
+        <label>Original Hashtags<input name="original_hashtags" placeholder="#product #shop" /></label>
+        <label>Original Caption_Long<textarea name="original_caption_long" rows="3" placeholder="Existing long caption if any..."></textarea></label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="cancelAddModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Product</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Push to Google Sheet Modal -->
+  <div id="pushSheetModal" class="modal hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3>Push Approved Version to Google Sheet</h3>
+        <button class="btn-icon" id="closePushModal">&times;</button>
+      </div>
+      <p class="muted">By default, this writes to safe companion columns (<code>AI_Title</code>, <code>AI_Description</code>, <code>AI_Hashtags</code>, <code>AI_Caption_Long</code>, <code>Active_Source</code>, <code>Discrepancy_Flag</code>) and leaves your original columns untouched.</p>
+      <label class="checkbox-row">
+        <input type="checkbox" id="chkOverwriteOriginal" />
+        <span>I explicitly authorize overwriting the original Google Sheet columns (<code>Content_Title</code>, <code>Description</code>, <code>Hashtags</code>, <code>Caption_Long</code>).</span>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="cancelPushModal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="confirmPushSheet">Push Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Footer Links (same-domain legal links required for TikTok App Review) -->
+  <footer class="app-footer">
+    <span>&copy; 2026 The Morning Market · AI Caption Studio</span>
+    <span>
+      <a href="/site/" target="_blank" rel="noopener">About</a> ·
+      <a href="/site/privacy.html" target="_blank" rel="noopener">Privacy Policy</a> ·
+      <a href="/site/terms.html" target="_blank" rel="noopener">Terms of Service</a>
+    </span>
+  </footer>
+
+  <!-- TikTok Sandbox Connect Modal -->
+  <div id="tiktokModal" class="modal hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3>TikTok OAuth &amp; Creator Info</h3>
+        <button class="btn-icon" id="closeTikTokModal">&times;</button>
+      </div>
+      <div id="ttCreatorCard" class="hidden" style="display:flex;align-items:center;gap:10px;padding:10px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;margin-bottom:10px;">
+        <img id="ttCreatorAvatar" src="" alt="Creator avatar" style="width:40px;height:40px;border-radius:50%;object-fit:cover;" />
+        <div>
+          <div id="ttCreatorName" style="font-weight:700;font-size:13px;color:#065f46;"></div>
+          <div id="ttCreatorMeta" style="font-size:11.5px;color:#047857;"></div>
+        </div>
+      </div>
+      <p class="muted" id="ttStatusSummary">Checking TikTok config...</p>
+      <div class="form-stack">
+        <label>1. Registered HTTPS Redirect URI (from TikTok Sandbox → Login Kit)
+          <input id="ttRedirectUri" placeholder="https://example.com/callback" />
+        </label>
+        <button type="button" id="btnGenTTAuthUrl" class="btn btn-secondary btn-sm">Generate TikTok Login Link</button>
+        <div id="ttAuthLinkBox" class="hidden" style="background:#f8fafc;padding:8px 10px;border-radius:8px;border:1px solid #e2e8f0;font-size:12px;">
+          <a id="ttAuthLink" href="#" target="_blank" rel="noopener" style="color:#2563eb;font-weight:700;">Open TikTok Authorization Page ↗</a>
+          <div class="muted" style="margin-top:4px;">After authorizing, copy the FULL redirected URL (with <code>?code=...</code>) from the browser address bar and paste it below.</div>
+        </div>
+        <label>2. Paste Redirected URL or Auth Code
+          <input id="ttCodeOrUrl" placeholder="https://example.com/callback?code=..." />
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="cancelTikTokModal">Close</button>
+        <button type="button" class="btn btn-success" id="btnExchangeTTCode">Exchange &amp; Save Token</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

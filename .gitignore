@@ -1,0 +1,9 @@
+.env
+credentials.json
+session.json
+yt_client_secret.json
+yt_token.json
+data/
+__pycache__/
+.pytest_cache/
+*.pyc
