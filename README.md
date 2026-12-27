@@ -1,4 +1,6 @@
-# AI Caption Studio
+# multibot-caption-studio
+
+## AI Caption Studio
 
 A FastAPI + SQLite web app that improves existing Google Sheets product information using image analysis and AI **without ever discarding or silently overwriting your original content**.
 
