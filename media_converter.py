@@ -86,3 +86,62 @@ def photo_to_tiktok_mp4(
         raise RuntimeError(f"ffmpeg conversion failed: {proc.stderr[-500:]}")
 
     return str(out_mp4)
+
+
+def photos_to_slideshow_mp4(
+    image_paths: list[str],
+    output_name: str = "carousel",
+    seconds_per_slide: int = 3,
+    fps: int = 30,
+) -> str:
+    """
+    Render 1 or more product images into a single vertical 1080x1920 H.264/yuv420p
+    slideshow MP4 (TikTok-ready for Carousel / Multiple Images posts).
+    """
+    import imageio_ffmpeg
+
+    if not image_paths:
+        raise ValueError("At least one image path is required.")
+    if len(image_paths) == 1:
+        return photo_to_tiktok_mp4(image_paths[0], output_name=output_name, duration_seconds=max(5, seconds_per_slide), fps=fps)
+
+    safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in output_name)
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    list_file = VIDEO_DIR / f"{safe_stem}_slides.txt"
+    out_mp4 = VIDEO_DIR / f"{safe_stem}_carousel_tiktok.mp4"
+
+    lines: list[str] = []
+    last_frame: Optional[Path] = None
+    for idx, img_path in enumerate(image_paths, start=1):
+        frame_path = VIDEO_DIR / f"{safe_stem}_slide_{idx}.jpg"
+        build_vertical_frame(img_path, frame_path)
+        escaped = str(frame_path.resolve()).replace("\\", "/").replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+        lines.append(f"duration {seconds_per_slide}")
+        last_frame = frame_path
+
+    # ffmpeg concat demuxer requires repeating the final frame without duration
+    if last_frame is not None:
+        escaped_last = str(last_frame.resolve()).replace("\\", "/").replace("'", "'\\''")
+        lines.append(f"file '{escaped_last}'")
+
+    list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", str(list_file),
+        "-vf", "scale=1080:1920",
+        "-r", str(fps),
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-preset", "fast",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not out_mp4.exists():
+        raise RuntimeError(f"ffmpeg slideshow conversion failed: {proc.stderr[-500:]}")
+    return str(out_mp4)

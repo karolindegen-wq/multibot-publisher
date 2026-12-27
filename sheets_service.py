@@ -164,6 +164,27 @@ def _detect_header_row(all_values: list[list[str]], fallback: int = 1) -> int:
     return fallback
 
 
+def split_media_urls(raw: str) -> list[str]:
+    """Split semicolon-separated Image_URL / Video_URL strings into clean URLs."""
+    if not raw:
+        return []
+    return [u.strip() for u in re.split(r"\s*;\s*", str(raw)) if u.strip()]
+
+
+def split_platforms(raw: str) -> list[str]:
+    """Split comma-separated Platforms strings (e.g., 'tiktok, instagram') into normalized keys."""
+    if not raw:
+        return []
+    out: list[str] = []
+    for p in str(raw).split(","):
+        key = p.strip().lower()
+        if key in ("twitter/x", "twitter / x", "x"):
+            key = "twitter"
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
 def map_sheet_row_to_product(
     raw_row: list[str],
     headers: list[str],
@@ -171,29 +192,35 @@ def map_sheet_row_to_product(
     tab_name: str = "",
 ) -> dict[str, Any]:
     row_dict = {headers[i]: (raw_row[i] if i < len(raw_row) else "").strip() for i in range(len(headers)) if headers[i]}
-    prefix = re.sub(r"[^A-Za-z0-9]+", "", tab_name or "SHEET").upper()[:8]
+    prefix = re.sub(r"[^A-Za-z0-9]+", "", tab_name or "SHEET1").upper()[:8]
     post_id = _pick(row_dict, "Post_ID", "Post ID", "ID") or f"{prefix}-R{row_num}"
-    platform = _pick(row_dict, "Platform", "Platforms")
-    # If multiple comma-separated platforms (e.g. "tiktok, instagram"), pick the first for the primary tag
-    if "," in platform:
-        platform = platform.split(",")[0].strip()
 
+    # Keep FULL comma-separated platform list (e.g. "tiktok, instagram")
+    raw_platforms = _pick(row_dict, "Platforms", "Platform")
+    platforms_list = split_platforms(raw_platforms)
+    platform_str = ", ".join(platforms_list) if platforms_list else raw_platforms
+
+    # Support semicolon-separated multiple URLs in Image_URL (carousel)
     drive_url = _pick(row_dict, "Media_Drive_URL", "Media Drive URL")
-    direct_url = _pick(row_dict, "Media_Direct_URL", "Media Direct URL", "Image_URL", "Image URL")
-    # Also accept Google Drive links stored inside Image_URL
-    if direct_url and "drive.google.com" in direct_url and not drive_url:
-        drive_url = direct_url
-        direct_url = ""
+    direct_url = _pick(row_dict, "Image_URL", "Image URL", "Media_Direct_URL", "Media Direct URL")
+    image_urls = split_media_urls(direct_url)
+    if image_urls and all("drive.google.com" in u for u in image_urls) and not drive_url:
+        drive_url = image_urls[0]
+
+    # Auto-detect carousel format when multiple images are provided
+    fmt = _pick(row_dict, "Format")
+    if len(image_urls) > 1 and not any(k in fmt.lower() for k in ("carousel", "multiple", "album")):
+        fmt = "Carousel"
 
     return {
         "post_id": post_id,
         "sheet_row_num": row_num,
-        "platform": platform,
-        "format": _pick(row_dict, "Format"),
+        "platform": platform_str,
+        "format": fmt,
         "scheduled_time": _pick(row_dict, "Scheduled_Time", "Scheduled Time"),
-        "sheet_status": _pick(row_dict, "Status") or "PENDING",
+        "sheet_status": _pick(row_dict, "Status") or "ready",
         "media_drive_url": drive_url,
-        "media_direct_url": direct_url,
+        "media_direct_url": direct_url,  # Preserves full "; "-separated list
         "original_title": _pick(row_dict, "Content_Title", "Content Title", "Title"),
         "original_description": _pick(row_dict, "Description"),
         "original_hashtags": _pick(row_dict, "Hashtags"),

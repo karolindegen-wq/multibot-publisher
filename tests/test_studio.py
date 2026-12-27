@@ -1,6 +1,7 @@
 import tempfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -165,6 +166,132 @@ def test_sheet_row_mapping_handles_spaces_and_underscores():
     assert mapped["original_title"] == "My Product"
     assert mapped["original_caption_long"] == "Long cap"
     assert mapped["sheet_row_num"] == 8
+
+
+def test_sheet1_multi_platform_carousel_and_datetime_parsing(monkeypatch):
+    import sheet1_scheduler
+    from types import SimpleNamespace
+
+    assert sheets_service.split_platforms("tiktok, instagram, Twitter/X") == ["tiktok", "instagram", "twitter"]
+    urls = sheets_service.split_media_urls("https://a.com/1.jpg; https://b.com/2.jpg ; ")
+    assert urls == ["https://a.com/1.jpg", "https://b.com/2.jpg"]
+
+    headers = ["Scheduled_Time", "Content Title", "Description", "Hashtags", "Image_URL", "Platforms", "Format", "Caption_Long"]
+    row = ["12/23/2026 20:30", "Sneaker Carousel", "Two views", "#kicks", "https://a.com/1.jpg; https://b.com/2.jpg", "tiktok, instagram", "Single Image", "Long"]
+    mapped = sheets_service.map_sheet_row_to_product(row, headers, row_num=2, tab_name="Sheet1")
+    assert mapped["post_id"] == "SHEET1-R2"
+    assert mapped["platform"] == "tiktok, instagram"
+    assert mapped["format"] == "Carousel"
+    assert ";" in mapped["media_direct_url"]
+
+    assert sheet1_scheduler.parse_scheduled_time("12/23/2026 20:30") is not None
+    assert sheet1_scheduler.parse_scheduled_time("2026-12-23 20:30") is not None
+    assert sheet1_scheduler.parse_scheduled_time("2026-12-24 8:30") is not None
+    assert sheet1_scheduler.parse_scheduled_time("invalid-date") is None
+
+    row_headers = ["Scheduled_Time", "Platforms", "Instagram", "Facebook", "Threads", "TikTok"]
+    row_values = ["2026-12-23 20:30", "tiktok, instagram, facebook, threads", "", "", "", ""]
+    worksheet = SimpleNamespace(
+        get_all_values=lambda: [row_headers, row_values],
+        title="Sheet1",
+    )
+    monkeypatch.setattr(sheets_service, "_open_scheduler_worksheet", lambda _: worksheet)
+    _, _, due = sheet1_scheduler.fetch_due_sheet1_rows()
+    assert due[0]["pending_platforms"] == ["tiktok", "instagram", "facebook", "threads"]
+
+
+def test_facebook_photo_publish_uses_pages_photos_endpoint(tmp_path, monkeypatch):
+    import facebook_service
+
+    image = tmp_path / "photo.jpg"
+    image.write_bytes(b"jpeg")
+    monkeypatch.setattr(config, "FB_PAGE_ID", "page-123")
+    monkeypatch.setattr(config, "FB_PAGE_ACCESS_TOKEN", "page-token")
+
+    class FakeResponse:
+        status_code = 200
+        is_error = False
+
+        @staticmethod
+        def json():
+            return {"id": "photo-123", "post_id": "pagepost-123"}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url, **kwargs):
+            assert url.endswith("/page-123/photos")
+            assert kwargs["data"]["message"] == "caption"
+            assert kwargs["data"]["access_token"] == "page-token"
+            assert "source" in kwargs["files"]
+            return FakeResponse()
+
+    monkeypatch.setattr(facebook_service.httpx, "Client", FakeClient)
+    result = facebook_service.publish_photo(str(image), "caption")
+    assert result["success"] is True
+    assert result["media_id"] == "photo-123"
+
+
+def test_threads_photo_creates_waits_and_publishes_container(monkeypatch):
+    import threads_service
+
+    monkeypatch.setattr(config, "THREADS_USER_ID", "threads-user")
+    monkeypatch.setattr(config, "THREADS_ACCESS_TOKEN", "threads-token")
+
+    class FakeResponse:
+        status_code = 200
+        is_error = False
+        text = ""
+
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    class FakeClient:
+        calls = []
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url, params):
+            self.calls.append(("post", url, params))
+            if url.endswith("/threads_publish"):
+                return FakeResponse({"id": "published-123"})
+            return FakeResponse({"id": "container-123"})
+
+        def get(self, url, params):
+            self.calls.append(("get", url, params))
+            return FakeResponse({"status": "FINISHED"})
+
+    monkeypatch.setattr(threads_service.httpx, "Client", FakeClient)
+    result = threads_service.publish_photo("https://example.com/image.jpg", "caption")
+    assert result["success"] is True
+    assert result["media_id"] == "published-123"
+    assert [call[0] for call in FakeClient.calls] == ["post", "get", "post"]
+
+
+def test_threads_rejects_captions_over_platform_limit(monkeypatch):
+    import threads_service
+
+    monkeypatch.setattr(config, "THREADS_USER_ID", "threads-user")
+    monkeypatch.setattr(config, "THREADS_ACCESS_TOKEN", "threads-token")
+    with pytest.raises(ValueError, match="limited to 500 characters"):
+        threads_service.publish_photo("https://example.com/image.jpg", "x" * 501)
 
 
 def test_api_end_to_end_and_auto_publish_resolution(tmp_path, monkeypatch):

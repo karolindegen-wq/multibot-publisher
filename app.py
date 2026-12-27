@@ -11,11 +11,15 @@ from pydantic import BaseModel, Field
 import ai_engine
 import config
 import database
+import facebook_service
 import guardrails
+import instagram_service
 import media_converter
 import seed_data
+import sheet1_scheduler
 import sheets_service
 import sync_helper
+import threads_service
 import tiktok_service
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -142,10 +146,10 @@ def api_get_product_image(product_id: int):
         if cached and Path(cached).exists():
             return FileResponse(cached)
 
-    # 3. Direct image URL redirect/proxy if available
-    direct = (product.get("media_direct_url") or "").strip()
+    # 3. Direct image URL (supports semicolon-separated carousel URLs — previews first slide)
+    direct_urls = sheets_service.split_media_urls(product.get("media_direct_url", ""))
+    direct = direct_urls[0] if direct_urls else ""
     if direct.startswith(("http://", "https://")):
-        from fastapi.responses import RedirectResponse
         return RedirectResponse(url=direct)
 
     raise HTTPException(status_code=404, detail="No image available for this product (check Drive URL or upload an image).")
@@ -428,16 +432,27 @@ def api_tiktok_publish(req: TikTokPublishRequest):
             if not video_path:
                 if not product:
                     raise HTTPException(status_code=400, detail="product_id (or video_path) is required.")
-                img_path = product.get("local_image_path") or ""
-                if not img_path or not Path(img_path).exists():
-                    if product.get("media_drive_url"):
-                        img_path = sheets_service.cache_drive_image_to_disk(product) or ""
-                if not img_path or not Path(img_path).exists():
+                image_paths: list[str] = []
+                direct_urls = sheets_service.split_media_urls(product.get("media_direct_url", ""))
+                if len(direct_urls) > 1:
+                    for idx, u in enumerate(direct_urls, start=1):
+                        image_paths.append(sheet1_scheduler.download_media_url(u, f"tt_ui_{product['id']}_{idx}", expect_video=False))
+                else:
+                    img_path = product.get("local_image_path") or ""
+                    if not img_path or not Path(img_path).exists():
+                        if product.get("media_drive_url"):
+                            img_path = sheets_service.cache_drive_image_to_disk(product) or ""
+                    if (not img_path or not Path(img_path).exists()) and direct_urls:
+                        img_path = sheet1_scheduler.download_media_url(direct_urls[0], f"tt_ui_{product['id']}_1", expect_video=False)
+                        database.update_product_image(product["id"], img_path)
+                    if img_path and Path(img_path).exists():
+                        image_paths.append(img_path)
+                if not image_paths:
                     raise HTTPException(status_code=400, detail="No image found to convert for this product.")
-                video_path = media_converter.photo_to_tiktok_mp4(
-                    image_path=img_path,
+                video_path = media_converter.photos_to_slideshow_mp4(
+                    image_paths=image_paths,
                     output_name=product["post_id"],
-                    duration_seconds=req.duration_seconds,
+                    seconds_per_slide=3 if len(image_paths) > 1 else req.duration_seconds,
                 )
 
         if req.media_type == "inbox_draft":
@@ -476,6 +491,227 @@ if PUBLIC_SITE_DIR.exists():
 @app.get("/site/", response_class=HTMLResponse)
 def serve_public_site_home():
     return (PUBLIC_SITE_DIR / "index.html").read_text(encoding="utf-8")
+
+
+# --- Instagram Publishing (instagrapi + session.json) ---
+
+class InstagramPublishRequest(BaseModel):
+    product_id: int
+    media_type: str = Field("photo", pattern="^(photo|photo_as_reel|reel)$")
+    video_path: str = ""
+    duration_seconds: int = Field(5, ge=2, le=30)
+
+
+@app.get("/api/instagram/status")
+def api_instagram_status(verify: bool = Query(False)):
+    return instagram_service.get_status(verify_live=verify)
+
+
+@app.get("/api/meta/status")
+def api_meta_status():
+    return {
+        "facebook": facebook_service.get_status(),
+        "threads": threads_service.get_status(),
+    }
+
+
+class MetaPublishRequest(BaseModel):
+    product_id: int
+
+
+def _resolve_single_image_for_meta(product: dict[str, Any]) -> tuple[str, str]:
+    direct_urls = sheets_service.split_media_urls(product.get("media_direct_url", ""))
+    if len(direct_urls) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Facebook and Threads photo publishing currently accepts one image per post.",
+        )
+
+    image_path = product.get("local_image_path") or ""
+    if not image_path or not Path(image_path).is_file():
+        if product.get("media_drive_url"):
+            image_path = sheets_service.cache_drive_image_to_disk(product) or ""
+    if (not image_path or not Path(image_path).is_file()) and direct_urls:
+        image_path = sheet1_scheduler.download_media_url(
+            direct_urls[0], f"meta_{product['id']}", expect_video=False
+        )
+        database.update_product_image(product["id"], image_path)
+    if not image_path or not Path(image_path).is_file():
+        raise HTTPException(status_code=400, detail="No image found for this product.")
+
+    public_image_url = ""
+    if direct_urls and direct_urls[0].startswith("https://") and "drive.google.com" not in direct_urls[0]:
+        public_image_url = direct_urls[0]
+    elif config.PUBLIC_BASE_URL:
+        public_image_url = f"{config.PUBLIC_BASE_URL}/api/products/{product['id']}/image"
+    return image_path, public_image_url
+
+
+def _publish_meta_product(product_id: int, platform: str) -> dict[str, Any]:
+    product = database.get_product_detail(product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    image_path, public_image_url = _resolve_single_image_for_meta(product)
+    resolved = sync_helper.resolve_publish_payload(
+        {
+            "Post_ID": product["post_id"],
+            "Platform": "instagram",
+            "Content_Title": product["original_title"],
+            "Description": product["original_description"],
+            "Hashtags": product["original_hashtags"],
+            "Caption_Long": product["original_caption_long"],
+        }
+    )
+    caption = resolved.get("platform_caption") or "\n\n".join(
+        part.strip()
+        for part in (
+            resolved.get("title", ""),
+            resolved.get("description", ""),
+            resolved.get("hashtags", ""),
+        )
+        if part and part.strip()
+    )
+
+    if platform == "facebook":
+        result = facebook_service.publish_photo(image_path, caption)
+    else:
+        if not public_image_url:
+            raise HTTPException(
+                status_code=400,
+                detail="Threads needs a publicly reachable HTTPS image URL. "
+                "Set PUBLIC_BASE_URL or use a direct public HTTPS image URL.",
+            )
+        result = threads_service.publish_photo(public_image_url, caption)
+
+    database.log_publish_action(
+        post_id=product["post_id"],
+        version_id=resolved.get("version_id"),
+        source_used=resolved.get("source", "original"),
+        platform=platform,
+        resolved_title=resolved.get("title", ""),
+        action=f"published_{platform}_photo",
+        details=result.get("media_id", ""),
+    )
+    return result
+
+
+@app.post("/api/facebook/publish")
+def api_facebook_publish(req: MetaPublishRequest):
+    try:
+        return _publish_meta_product(req.product_id, "facebook")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/threads/publish")
+def api_threads_publish(req: MetaPublishRequest):
+    try:
+        return _publish_meta_product(req.product_id, "threads")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class Sheet1RunRequest(BaseModel):
+    dry_run: bool = True
+    platforms: str = ""
+    limit: Optional[int] = None
+    tiktok_mode: str = Field("inbox_draft", pattern="^(inbox_draft|photo_as_video)$")
+
+
+@app.post("/api/sheet1/run-due")
+def api_sheet1_run_due(req: Sheet1RunRequest):
+    try:
+        allowed = set(sheets_service.split_platforms(req.platforms)) if req.platforms else None
+        return sheet1_scheduler.run_sheet1_cycle(
+            allowed_platforms=allowed,
+            dry_run=req.dry_run,
+            limit=req.limit,
+            tiktok_mode=req.tiktok_mode,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/instagram/publish")
+def api_instagram_publish(req: InstagramPublishRequest):
+    product = database.get_product_detail(req.product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    try:
+        resolved = sync_helper.resolve_publish_payload(
+            {
+                "Post_ID": product["post_id"],
+                "Platform": "instagram",
+                "Content_Title": product["original_title"],
+                "Description": product["original_description"],
+                "Hashtags": product["original_hashtags"],
+                "Caption_Long": product["original_caption_long"],
+            }
+        )
+        if resolved.get("platform_caption"):
+            caption = resolved["platform_caption"]
+        else:
+            caption = "\n\n".join(
+                p.strip()
+                for p in (resolved.get("title", ""), resolved.get("description", ""), resolved.get("hashtags", ""))
+                if p and p.strip()
+            )
+
+        if req.media_type == "reel":
+            res = instagram_service.publish_reel(req.video_path, caption)
+        else:
+            # Gather 1 or more images (supports semicolon-separated carousel URLs in Image_URL!)
+            image_paths: list[str] = []
+            direct_urls = sheets_service.split_media_urls(product.get("media_direct_url", ""))
+            if len(direct_urls) > 1:
+                for idx, u in enumerate(direct_urls, start=1):
+                    image_paths.append(sheet1_scheduler.download_media_url(u, f"ui_{product['id']}_{idx}", expect_video=False))
+            else:
+                img_path = product.get("local_image_path") or ""
+                if not img_path or not Path(img_path).exists():
+                    if product.get("media_drive_url"):
+                        img_path = sheets_service.cache_drive_image_to_disk(product) or ""
+                if (not img_path or not Path(img_path).exists()) and direct_urls:
+                    img_path = sheet1_scheduler.download_media_url(direct_urls[0], f"ui_{product['id']}_1", expect_video=False)
+                    database.update_product_image(product["id"], img_path)
+                if img_path and Path(img_path).exists():
+                    image_paths.append(img_path)
+
+            if not image_paths:
+                raise HTTPException(status_code=400, detail="No image found for this product.")
+
+            if req.media_type == "photo_as_reel":
+                mp4_path = media_converter.photos_to_slideshow_mp4(
+                    image_paths=image_paths,
+                    output_name=f"ig_{product['post_id']}",
+                    seconds_per_slide=3 if len(image_paths) > 1 else req.duration_seconds,
+                )
+                res = instagram_service.publish_reel(mp4_path, caption)
+            elif len(image_paths) > 1:
+                res = instagram_service.publish_carousel(image_paths, caption, output_stem=product["post_id"])
+            else:
+                res = instagram_service.publish_photo(image_paths[0], caption, output_stem=product["post_id"])
+
+        database.log_publish_action(
+            post_id=product["post_id"],
+            version_id=product.get("active_version_id"),
+            source_used=product.get("active_source", "original"),
+            platform="instagram",
+            resolved_title=resolved.get("title", ""),
+            action=f"published_instagram_{res['media_type']}",
+            details=res.get("post_url") or f"PK: {res.get('media_pk')}",
+        )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/site/styles.css")

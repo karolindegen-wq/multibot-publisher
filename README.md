@@ -16,6 +16,7 @@ A FastAPI + SQLite web app that improves existing Google Sheets product informat
   2. **Generate From Image**
   3. **Generate Everything**
 - **Automatic Scheduled Publishing Integration (`sync_helper.py`):** Once you save and approve a version, `multiBot` resolves and publishes the latest approved/edited version automatically with **zero manual approval required at publishing time**.
+- **Independent Meta Publishing:** Instagram, Facebook Pages, and Threads are separate destinations. Selecting multiple targets publishes separately through each platform API; Instagram session publishing does not trigger or imply Facebook/Threads publishing.
 - **Provider Support:** Supports **Google Gemini** (`GEMINI_API_KEY`) and **OpenAI** (`OPENAI_API_KEY`), with a built-in deterministic **local mock fallback** (including Pillow color/discrepancy analysis) when no API key is set.
 
 ## Quick Start
@@ -29,6 +30,8 @@ uvicorn app:app --reload --port 8000
 ```
 
 Open http://localhost:8000 in your browser. Click **Load Demo** to test 3 sample products immediately (including a spelling-fix listing, a red-vs-blue discrepancy listing, and a blank listing for *Generate From Image*).
+
+To publish directly to Facebook Pages and Threads, configure `FB_PAGE_ID`, `FB_PAGE_ACCESS_TOKEN`, `THREADS_USER_ID`, and `THREADS_ACCESS_TOKEN`. Set `FB_GRAPH_VERSION` to a currently supported Graph API version. Threads photo publishing also requires a public HTTPS image URL; when media is local or in Drive, set `PUBLIC_BASE_URL` to the publicly reachable app URL. Facebook and Threads publishing currently supports one image per post; configure the corresponding API permissions and tokens in Meta's developer tools. The studio has separate **Post to Facebook Page** and **Post to Threads** actions, and the Sheet1 scheduler publishes each platform explicitly listed in `Platforms`.
 
 ## Connecting to `multiBot` (Drop-In Sync)
 

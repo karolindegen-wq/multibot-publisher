@@ -1,6 +1,7 @@
 .env
 credentials.json
 session.json
+*_session.json
 yt_client_secret.json
 yt_token.json
 data/

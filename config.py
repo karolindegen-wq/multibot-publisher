@@ -19,10 +19,10 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 
-# Google Sheets configuration (matches sibling multiBot defaults)
+# Google Sheets configuration (primary source of truth: Sheet1)
 SHEET_NAME = os.getenv("SHEET_NAME", "ContentCalendar").strip()
-SCHEDULER_TAB = os.getenv("SCHEDULER_TAB", "MultiPlatform_Scheduler").strip()
-HEADER_ROW = int(os.getenv("SHEET_HEADER_ROW", "7"))
+SCHEDULER_TAB = os.getenv("SCHEDULER_TAB", "Sheet1").strip()
+HEADER_ROW = int(os.getenv("SHEET_HEADER_ROW", "1"))
 GOOGLE_CREDS_FILE = os.getenv("GOOGLE_CREDS_FILE", "credentials.json").strip()
 GOOGLE_CREDS_JSON = os.getenv("GOOGLE_CREDS_JSON", "").strip()
 
@@ -36,6 +36,21 @@ TT_REDIRECT_URI = os.getenv("TT_REDIRECT_URI", "").strip()
 TT_ACCESS_TOKEN = os.getenv("TT_ACCESS_TOKEN", "").strip()
 TT_REFRESH_TOKEN = os.getenv("TT_REFRESH_TOKEN", "").strip()
 TT_PRIVACY_LEVEL = os.getenv("TT_PRIVACY_LEVEL", "SELF_ONLY").strip()
+
+# Facebook Pages and Threads publishing credentials
+FB_PAGE_ID = os.getenv("FB_PAGE_ID", "").strip()
+FB_PAGE_ACCESS_TOKEN = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+FB_GRAPH_VERSION = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
+THREADS_USER_ID = os.getenv("THREADS_USER_ID", "").strip()
+THREADS_ACCESS_TOKEN = os.getenv("THREADS_ACCESS_TOKEN", "").strip()
+
+# Instagram (instagrapi session.json — falls back to sibling multiBot/session.json)
+IG_SESSION_FILE = os.getenv("IG_SESSION_FILE", "").strip()
+DEFAULT_IG_SESSIONS = [
+    BASE_DIR / "session.json",
+    BASE_DIR.parent / "multiBot" / "session.json",
+    BASE_DIR.parent / "InstagramBot" / "session.json",
+]
 
 # Default platforms matching multiBot adapters
 SUPPORTED_PLATFORMS = [

@@ -82,6 +82,45 @@ async function loadTikTokStatus() {
   } catch (_) {}
 }
 
+async function loadInstagramStatus() {
+  try {
+    const ig = await api("/api/instagram/status?verify=false");
+    const badge = $("igStatusBadge");
+    if (ig.session_found) {
+      badge.textContent = "IG: Session Ready";
+      badge.className = "pill pill-green";
+      badge.title = `Using ${ig.session_path}`;
+    } else {
+      badge.textContent = "IG: No Session";
+      badge.className = "pill pill-amber";
+      badge.title = ig.error || "Missing session.json";
+    }
+  } catch (_) {}
+}
+
+async function loadMetaStatus() {
+  try {
+    const meta = await api("/api/meta/status");
+    const facebook = meta.facebook || {};
+    const threads = meta.threads || {};
+    const fbBadge = $("facebookStatusBadge");
+    fbBadge.textContent = facebook.configured ? "FB: API Ready" : "FB: Not Configured";
+    fbBadge.className = `pill ${facebook.configured ? "pill-green" : "pill-amber"}`;
+    fbBadge.title = facebook.configured
+      ? "Facebook Page ID and access token configured"
+      : "Set FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN to enable publishing";
+
+    const threadsBadge = $("threadsStatusBadge");
+    threadsBadge.textContent = threads.configured ? "Threads: API Ready" : "Threads: Not Configured";
+    threadsBadge.className = `pill ${threads.configured ? "pill-green" : "pill-amber"}`;
+    threadsBadge.title = threads.configured
+      ? "Threads user ID and access token configured"
+      : "Set THREADS_USER_ID and THREADS_ACCESS_TOKEN to enable publishing";
+    $("btnPostFacebook").disabled = !facebook.configured;
+    $("btnPostThreads").disabled = !threads.configured;
+  } catch (_) {}
+}
+
 async function loadStatus() {
   const data = await api("/api/status");
   state.status = data;
@@ -90,7 +129,7 @@ async function loadStatus() {
   badge.textContent = `AI: ${active.toUpperCase()}`;
   badge.className = `pill ${active === "mock" ? "pill-amber" : "pill-green"}`;
   renderPlatformTabs();
-  await loadTikTokStatus();
+  await Promise.all([loadTikTokStatus(), loadInstagramStatus(), loadMetaStatus()]);
 }
 
 async function loadProducts() {
@@ -690,6 +729,56 @@ function wireEvents() {
       btn.textContent = "Post to TikTok";
     }
   });
+
+  // Instagram, Facebook, and Threads are published independently through their respective APIs.
+  $("btnPostIG").addEventListener("click", async () => {
+    if (!state.selectedProduct) return;
+    const mode = $("igPostMode")?.value || "photo";
+    const btn = $("btnPostIG");
+    btn.disabled = true;
+    btn.textContent = mode === "photo" ? "Uploading IG Photo..." : "Uploading IG Reel...";
+    try {
+      const data = await api("/api/instagram/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          product_id: state.selectedProduct.id,
+          media_type: mode,
+          duration_seconds: 5,
+        }),
+      });
+      showToast(data.message || "Published to Instagram!", "success");
+    } catch (err) {
+      showToast(`Instagram publish failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Post to Instagram";
+    }
+  });
+
+  const bindMetaPublishButton = (buttonId, platform, label) => {
+    $(buttonId).addEventListener("click", async () => {
+      if (!state.selectedProduct) return;
+      const btn = $(buttonId);
+      btn.disabled = true;
+      btn.textContent = `Publishing to ${label}...`;
+      try {
+        const data = await api(`/api/${platform}/publish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ product_id: state.selectedProduct.id }),
+        });
+        showToast(data.message || `Published to ${label}.`, "success");
+      } catch (err) {
+        showToast(`${label} publish failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = `Post to ${label === "Facebook Page" ? "Facebook Page" : "Threads"}`;
+      }
+    });
+  };
+  bindMetaPublishButton("btnPostFacebook", "facebook", "Facebook Page");
+  bindMetaPublishButton("btnPostThreads", "threads", "Threads");
 
   // Push to Sheet Modal
   $("btnPushSheet").addEventListener("click", () => {
