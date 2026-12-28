@@ -121,6 +121,37 @@ async function loadMetaStatus() {
   } catch (_) {}
 }
 
+async function loadYouTubeStatus() {
+  try {
+    const youtube = await api("/api/youtube/status");
+    const badge = $("youtubeStatusBadge");
+    const connect = $("btnYouTubeConnect");
+    if (youtube.configured) {
+      badge.textContent = "YouTube: Ready";
+      badge.className = "pill pill-green";
+      badge.title = `YouTube uploads configured (${youtube.default_privacy})`;
+      connect.textContent = "YouTube: Connected";
+      connect.className = "btn btn-success btn-sm";
+      connect.disabled = true;
+    } else if (youtube.can_authorize) {
+      badge.textContent = "YouTube: Authorize";
+      badge.className = "pill pill-amber";
+      badge.title = "OAuth client configured; connect the channel and then add its refresh token to Render";
+      connect.textContent = "Connect YouTube";
+      connect.className = "btn btn-outline btn-sm";
+      connect.disabled = false;
+    } else {
+      badge.textContent = "YouTube: Setup";
+      badge.className = "pill pill-amber";
+      badge.title = "Configure YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, and YOUTUBE_REDIRECT_URI";
+      connect.textContent = "YouTube: Setup";
+      connect.className = "btn btn-outline btn-sm";
+      connect.disabled = true;
+    }
+    $("btnPostYouTube").disabled = !youtube.configured;
+  } catch (_) {}
+}
+
 async function loadStatus() {
   const data = await api("/api/status");
   state.status = data;
@@ -129,7 +160,7 @@ async function loadStatus() {
   badge.textContent = `AI: ${active.toUpperCase()}`;
   badge.className = `pill ${active === "mock" ? "pill-amber" : "pill-green"}`;
   renderPlatformTabs();
-  await Promise.all([loadTikTokStatus(), loadInstagramStatus(), loadMetaStatus()]);
+  await Promise.all([loadTikTokStatus(), loadInstagramStatus(), loadMetaStatus(), loadYouTubeStatus()]);
 }
 
 async function loadProducts() {
@@ -660,6 +691,15 @@ function wireEvents() {
   });
 
   // TikTok Sandbox OAuth Modal
+  $("btnYouTubeConnect").addEventListener("click", async () => {
+    try {
+      const data = await api("/api/youtube/auth-url", { method: "POST" });
+      window.location.assign(data.auth_url);
+    } catch (err) {
+      showToast(`YouTube authorization could not start: ${err.message}`, "error");
+    }
+  });
+
   $("btnTikTokModal").addEventListener("click", async () => {
     await loadTikTokStatus();
     $("tiktokModal").classList.remove("hidden");
@@ -779,6 +819,26 @@ function wireEvents() {
   };
   bindMetaPublishButton("btnPostFacebook", "facebook", "Facebook Page");
   bindMetaPublishButton("btnPostThreads", "threads", "Threads");
+
+  $("btnPostYouTube").addEventListener("click", async () => {
+    if (!state.selectedProduct) return;
+    const btn = $("btnPostYouTube");
+    btn.disabled = true;
+    btn.textContent = "Uploading YouTube Video...";
+    try {
+      const data = await api("/api/youtube/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_id: state.selectedProduct.id }),
+      });
+      showToast(`Uploaded to YouTube: ${data.video_url}`, "success");
+    } catch (err) {
+      showToast(`YouTube upload failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Post to YouTube";
+    }
+  });
 
   // Push to Sheet Modal
   $("btnPushSheet").addEventListener("click", () => {

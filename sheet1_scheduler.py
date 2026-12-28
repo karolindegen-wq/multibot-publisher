@@ -34,6 +34,7 @@ import sheets_service
 import sync_helper
 import threads_service
 import tiktok_service
+import youtube_service
 
 SHEET_TAB = "Sheet1"
 
@@ -330,6 +331,39 @@ def run_sheet1_cycle(
                         res = tiktok_service.publish_video_file(tt_video, caption)
                     platform_outcomes[plat] = "success"
                     journal_notes.append(f"tiktok=success ({tiktok_mode}, id={res.get('publish_id')})")
+
+                elif plat == "youtube":
+                    yt_video = video_path
+                    if not yt_video and image_paths:
+                        yt_video = media_converter.photos_to_slideshow_mp4(
+                            image_paths,
+                            output_name=f"youtube_{post_id}",
+                            seconds_per_slide=3 if len(image_paths) > 1 else 5,
+                        )
+                    if not yt_video:
+                        raise ValueError(
+                            "YouTube requires Video_URL or at least one Image_URL to create a slideshow."
+                        )
+                    yt_title = (resolved.get("title") or item["title"] or post_id).strip()[:100]
+                    yt_description = "\n\n".join(
+                        part.strip()
+                        for part in (
+                            resolved.get("description", ""),
+                            resolved.get("hashtags", ""),
+                        )
+                        if part and part.strip()
+                    )[:5000]
+                    res = youtube_service.publish_video(
+                        video_path=yt_video,
+                        title=yt_title,
+                        description=yt_description,
+                    )
+                    platform_outcomes[plat] = "success"
+                    if res.get("video_url"):
+                        published_urls.append(str(res["video_url"]))
+                    journal_notes.append(
+                        f"youtube=success ({res.get('privacy_status')}, {res.get('video_url')})"
+                    )
 
                 else:
                     raise NotImplementedError(f"Platform '{plat}' publisher not yet connected in Sheet1 runner.")

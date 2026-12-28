@@ -29,6 +29,16 @@ GOOGLE_CREDS_JSON = os.getenv("GOOGLE_CREDS_JSON", "").strip()
 # Public base URL (e.g., https://your-app.onrender.com) for automatic OAuth callback
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
 
+# YouTube Data API v3 OAuth and upload defaults
+YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
+YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
+YOUTUBE_REFRESH_TOKEN = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
+YOUTUBE_REDIRECT_URI = os.getenv("YOUTUBE_REDIRECT_URI", "").strip().rstrip("/")
+if not YOUTUBE_REDIRECT_URI and PUBLIC_BASE_URL:
+    YOUTUBE_REDIRECT_URI = f"{PUBLIC_BASE_URL}/api/youtube/callback"
+YOUTUBE_DEFAULT_CATEGORY_ID = os.getenv("YOUTUBE_DEFAULT_CATEGORY_ID", "22").strip()
+YOUTUBE_DEFAULT_PRIVACY = os.getenv("YOUTUBE_DEFAULT_PRIVACY", "unlisted").strip().lower()
+
 # TikTok Sandbox / Content Posting API v2
 TT_CLIENT_KEY = os.getenv("TT_CLIENT_KEY", "").strip()
 TT_CLIENT_SECRET = os.getenv("TT_CLIENT_SECRET", "").strip()

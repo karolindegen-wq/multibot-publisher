@@ -40,5 +40,17 @@ services:
         sync: false
       - key: THREADS_ACCESS_TOKEN
         sync: false
+      - key: YOUTUBE_CLIENT_ID
+        sync: false
+      - key: YOUTUBE_CLIENT_SECRET
+        sync: false
+      - key: YOUTUBE_REFRESH_TOKEN
+        sync: false
+      - key: YOUTUBE_REDIRECT_URI
+        value: https://multibot-caption-studio.onrender.com/api/youtube/callback
+      - key: YOUTUBE_DEFAULT_CATEGORY_ID
+        value: "22"
+      - key: YOUTUBE_DEFAULT_PRIVACY
+        value: unlisted
       - key: PUBLIC_BASE_URL
         sync: false

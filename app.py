@@ -21,6 +21,7 @@ import sheets_service
 import sync_helper
 import threads_service
 import tiktok_service
+import youtube_service
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -318,6 +319,136 @@ def api_seed_demo():
 @app.get("/api/logs")
 def api_get_logs(limit: int = Query(30, ge=1, le=200)):
     return {"logs": database.get_publishing_logs(limit=limit)}
+
+
+@app.get("/api/youtube/status")
+def api_youtube_status():
+    return youtube_service.get_status()
+
+
+@app.post("/api/youtube/auth-url")
+def api_youtube_auth_url():
+    try:
+        return {"auth_url": youtube_service.build_auth_url()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/youtube/callback", response_class=HTMLResponse)
+def api_youtube_callback(
+    code: str = Query(""),
+    state: str = Query(""),
+    error: str = Query(""),
+):
+    from html import escape
+
+    if error or not code:
+        message = "YouTube authorization was cancelled or did not return an authorization code."
+        return HTMLResponse(
+            f"<h2>YouTube connection not completed</h2><p>{escape(message)}</p>",
+            status_code=400,
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+    try:
+        refresh_token = youtube_service.exchange_code_for_refresh_token(code, state)
+    except (RuntimeError, ValueError) as exc:
+        return HTMLResponse(
+            f"<h2>YouTube connection failed</h2><p>{escape(str(exc))}</p>",
+            status_code=400,
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
+    return HTMLResponse(
+        "<h2>YouTube authorization complete</h2>"
+        "<p>Copy this refresh token into the Render environment variable "
+        "<code>YOUTUBE_REFRESH_TOKEN</code>, save, and redeploy. Treat it as a password.</p>"
+        f"<pre>{escape(refresh_token)}</pre>"
+        "<p>This page is not cached. You can close it after saving the token.</p>",
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+class YouTubePublishRequest(BaseModel):
+    product_id: int
+    privacy_status: Optional[str] = None
+
+
+@app.post("/api/youtube/publish")
+def api_youtube_publish(req: YouTubePublishRequest):
+    product = database.get_product_detail(req.product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    try:
+        resolved = sync_helper.resolve_publish_payload(
+            {
+                "Post_ID": product["post_id"],
+                "Platform": "youtube",
+                "Content_Title": product["original_title"],
+                "Description": product["original_description"],
+                "Hashtags": product["original_hashtags"],
+                "Caption_Long": product["original_caption_long"],
+            }
+        )
+        direct_urls = sheets_service.split_media_urls(product.get("media_direct_url", ""))
+        image_paths: list[str] = []
+        if len(direct_urls) > 1:
+            for idx, url in enumerate(direct_urls, start=1):
+                image_paths.append(
+                    sheet1_scheduler.download_media_url(
+                        url, f"yt_ui_{product['id']}_{idx}", expect_video=False
+                    )
+                )
+        else:
+            image_path = product.get("local_image_path") or ""
+            if not image_path or not Path(image_path).is_file():
+                if product.get("media_drive_url"):
+                    image_path = sheets_service.cache_drive_image_to_disk(product) or ""
+            if (not image_path or not Path(image_path).is_file()) and direct_urls:
+                image_path = sheet1_scheduler.download_media_url(
+                    direct_urls[0], f"yt_ui_{product['id']}_1", expect_video=False
+                )
+                database.update_product_image(product["id"], image_path)
+            if image_path and Path(image_path).is_file():
+                image_paths.append(image_path)
+
+        if not image_paths:
+            raise HTTPException(
+                status_code=400,
+                detail="No product image found. YouTube publishing needs a video; add a video in Sheet1 Video_URL for scheduled uploads.",
+            )
+
+        video_path = media_converter.photos_to_slideshow_mp4(
+            image_paths=image_paths,
+            output_name=f"youtube_{product['post_id']}",
+            seconds_per_slide=3 if len(image_paths) > 1 else 5,
+        )
+        title = (resolved.get("title") or product["post_id"]).strip()[:100]
+        description = "\n\n".join(
+            part.strip()
+            for part in (resolved.get("description", ""), resolved.get("hashtags", ""))
+            if part and part.strip()
+        )[:5000]
+        result = youtube_service.publish_video(
+            video_path=video_path,
+            title=title,
+            description=description,
+            privacy_status=req.privacy_status,
+        )
+        database.log_publish_action(
+            post_id=product["post_id"],
+            version_id=resolved.get("version_id"),
+            source_used=resolved.get("source", "original"),
+            platform="youtube",
+            resolved_title=title,
+            action="published_youtube_video",
+            details=str(result.get("video_url", "")),
+        )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # --- TikTok Sandbox OAuth & Publishing ---
