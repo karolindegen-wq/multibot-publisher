@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
+import httpx
+
 import config
 import database
 
@@ -205,6 +207,23 @@ def normalize_media_url(url: str) -> str:
         filename = quote(value.lstrip("/"), safe="")
         return f"{config.PUBLIC_BASE_URL}/api/sheet1/media/{filename}"
     return value
+
+
+def verify_public_jpeg_url(url: str) -> None:
+    """Require a public HTTPS URL that resolves to valid JPEG bytes."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("Media URL must use publicly reachable HTTPS.")
+
+    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        response = client.get(url)
+    if response.status_code != 200:
+        raise ValueError(f"Public image URL returned HTTP {response.status_code}.")
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "image/jpeg" or not response.content.startswith(b"\xff\xd8"):
+        raise ValueError(
+            "Public image URL must return image/jpeg content with a valid JPEG signature."
+        )
 
 
 def split_platforms(raw: str) -> list[str]:

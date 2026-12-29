@@ -1,4 +1,5 @@
 import sheet1_scheduler
+import pytest
 from fastapi.testclient import TestClient
 
 from app import app
@@ -76,6 +77,11 @@ def _patch_scheduler(monkeypatch, instagram_failure=None, platform_statuses=None
         sheet1_scheduler,
         "download_media_url",
         lambda *_args, **_kwargs: "local-item.jpg",
+    )
+    monkeypatch.setattr(
+        sheet1_scheduler,
+        "_public_platform_image_url",
+        lambda source_url, _image_path, _stem: source_url,
     )
     monkeypatch.setattr(
         sync_helper,
@@ -328,6 +334,73 @@ def test_split_media_urls_converts_drive_share_links():
         "https://drive.google.com/uc?export=download&id=file-id",
         "https://drive.google.com/uc?export=download&id=open-id",
     ]
+
+
+def test_verify_public_jpeg_url_requires_200_jpeg_bytes(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "image/jpeg; charset=binary"}
+        content = b"\xff\xd8jpeg"
+
+    class FakeClient:
+        def __init__(self, timeout, follow_redirects):
+            assert timeout == 30.0
+            assert follow_redirects is True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, url):
+            assert url == "https://cdn.example.com/photo.jpg"
+            return FakeResponse()
+
+    monkeypatch.setattr(sheets_service.httpx, "Client", FakeClient)
+
+    assert sheets_service.verify_public_jpeg_url("https://cdn.example.com/photo.jpg") is None
+
+
+def test_verify_public_jpeg_url_rejects_non_jpeg_content(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "image/png"}
+        content = b"\x89PNG\r\n"
+
+    class FakeClient:
+        def __init__(self, timeout, follow_redirects):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _url):
+            return FakeResponse()
+
+    monkeypatch.setattr(sheets_service.httpx, "Client", FakeClient)
+
+    with pytest.raises(ValueError, match="image/jpeg"):
+        sheets_service.verify_public_jpeg_url("https://cdn.example.com/photo.png")
+
+
+def test_public_platform_image_url_uses_verified_drive_jpeg(monkeypatch):
+    verified = []
+    monkeypatch.setattr(
+        sheets_service,
+        "verify_public_jpeg_url",
+        lambda url: verified.append(url),
+    )
+
+    source_url = "https://drive.google.com/uc?export=download&id=drive-id"
+
+    assert sheet1_scheduler._public_platform_image_url(
+        source_url, "unused.jpg", "row2_slide_1"
+    ) == source_url
+    assert verified == [source_url]
 
 
 def test_public_sheet1_media_endpoint_serves_jpeg(tmp_path, monkeypatch):

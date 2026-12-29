@@ -75,6 +75,27 @@ def refresh_access_token() -> dict[str, Any]:
     }
 
 
+def _post_json_with_token_refresh(
+    url: str,
+    body: dict[str, Any],
+    timeout: float = 30.0,
+) -> tuple[httpx.Response, dict[str, Any]]:
+    with httpx.Client(timeout=timeout) as client:
+        def send() -> tuple[httpx.Response, dict[str, Any]]:
+            headers = {
+                "Authorization": f"Bearer {config.TT_ACCESS_TOKEN}",
+                "Content-Type": "application/json; charset=UTF-8",
+            }
+            response = client.post(url, headers=headers, json=body)
+            return response, response.json()
+
+        response, data = send()
+        if response.status_code == 401 and config.TT_REFRESH_TOKEN:
+            refresh_access_token()
+            response, data = send()
+        return response, data
+
+
 def fetch_creator_info() -> dict[str, Any]:
     """Fetch connected TikTok creator profile & allowed privacy levels (auto-refreshes token if expired)."""
     if not config.TT_ACCESS_TOKEN:
@@ -232,13 +253,7 @@ def publish_photo_from_url(
         "post_mode": "DIRECT_POST",
         "media_type": "PHOTO",
     }
-    headers = {
-        "Authorization": f"Bearer {config.TT_ACCESS_TOKEN}",
-        "Content-Type": "application/json; charset=UTF-8",
-    }
-    with httpx.Client(timeout=30.0) as client:
-        resp = client.post(PHOTO_INIT_URL, headers=headers, json=body)
-        data = resp.json()
+    resp, data = _post_json_with_token_refresh(PHOTO_INIT_URL, body)
 
     if resp.status_code != 200 or data.get("error", {}).get("code") != "ok":
         err = data.get("error", {}).get("message") or resp.text[:300]
@@ -278,13 +293,7 @@ def publish_video_file(
             "total_chunk_count": 1,
         },
     }
-    headers = {
-        "Authorization": f"Bearer {config.TT_ACCESS_TOKEN}",
-        "Content-Type": "application/json; charset=UTF-8",
-    }
-    with httpx.Client(timeout=30.0) as client:
-        init_res = client.post(VIDEO_INIT_URL, headers=headers, json=body)
-        init_data = init_res.json()
+    init_res, init_data = _post_json_with_token_refresh(VIDEO_INIT_URL, body)
 
     if init_res.status_code != 200 or init_data.get("error", {}).get("code") != "ok":
         err_obj = init_data.get("error", {})
@@ -340,13 +349,7 @@ def publish_video_to_inbox_draft(video_path: str) -> dict[str, Any]:
             "total_chunk_count": 1,
         }
     }
-    headers = {
-        "Authorization": f"Bearer {config.TT_ACCESS_TOKEN}",
-        "Content-Type": "application/json; charset=UTF-8",
-    }
-    with httpx.Client(timeout=30.0) as client:
-        init_res = client.post(INBOX_VIDEO_INIT_URL, headers=headers, json=body)
-        init_data = init_res.json()
+    init_res, init_data = _post_json_with_token_refresh(INBOX_VIDEO_INIT_URL, body)
 
     if init_res.status_code != 200 or init_data.get("error", {}).get("code") != "ok":
         err_obj = init_data.get("error", {})

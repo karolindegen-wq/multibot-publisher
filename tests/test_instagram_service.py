@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import config
 import instagram_service
 import pytest
+import sheets_service
 
 
 def test_publish_photo_uses_instagram_graph_container_flow(tmp_path, monkeypatch):
@@ -50,6 +51,7 @@ def test_publish_photo_uses_instagram_graph_container_flow(tmp_path, monkeypatch
         "https://graph.facebook.com/v27.0",
     )
     monkeypatch.setattr(instagram_service.httpx, "Client", FakeClient)
+    monkeypatch.setattr(sheets_service, "verify_public_jpeg_url", lambda _url: None)
     monkeypatch.setattr(
         instagram_service,
         "prepare_instagram_jpeg",
@@ -74,6 +76,83 @@ def test_publish_photo_uses_instagram_graph_container_flow(tmp_path, monkeypatch
     assert calls[2][2]["data"] == {"creation_id": "container-id"}
     assert result["media_pk"] == "published-media-id"
     assert result["api"] == "instagram_graph"
+
+
+def test_instagram_graph_carousel_uses_image_child_payloads(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        is_error = False
+        status_code = 200
+        text = ""
+
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    class FakeClient:
+        def __init__(self, timeout):
+            assert timeout == 30.0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            data = kwargs["data"]
+            if "image_url" in data:
+                return FakeResponse({"id": f"child-{len([c for c in calls if 'image_url' in c[2].get('data', {})])}"})
+            if data.get("media_type") == "CAROUSEL":
+                return FakeResponse({"id": "carousel-container"})
+            return FakeResponse({"id": "published-carousel"})
+
+        def get(self, url, **kwargs):
+            calls.append(("GET", url, kwargs))
+            return FakeResponse({"status_code": "FINISHED"})
+
+    monkeypatch.setattr(config, "INSTAGRAM_ACCOUNT_ID", "test-account")
+    monkeypatch.setattr(config, "INSTAGRAM_ACCESS_TOKEN", "test-token")
+    monkeypatch.setattr(
+        config,
+        "INSTAGRAM_GRAPH_API_BASE_URL",
+        "https://graph.facebook.com/v27.0",
+    )
+    monkeypatch.setattr(instagram_service.httpx, "Client", FakeClient)
+    verified_urls = []
+    monkeypatch.setattr(
+        sheets_service,
+        "verify_public_jpeg_url",
+        lambda url: verified_urls.append(url),
+    )
+    image_urls = [
+        "https://drive.google.com/uc?export=download&id=first",
+        "https://drive.google.com/uc?export=download&id=second",
+    ]
+
+    result = instagram_service._publish_graph_carousel(image_urls, "caption")
+
+    child_calls = [call for call in calls if call[0] == "POST" and "image_url" in call[2]["data"]]
+    assert [call[2]["data"] for call in child_calls] == [
+        {"image_url": image_urls[0], "is_carousel_item": "true"},
+        {"image_url": image_urls[1], "is_carousel_item": "true"},
+    ]
+    assert all("media_type" not in call[2]["data"] for call in child_calls)
+    parent_call = next(
+        call for call in calls
+        if call[0] == "POST" and call[2]["data"].get("media_type") == "CAROUSEL"
+    )
+    assert parent_call[2]["data"] == {
+        "media_type": "CAROUSEL",
+        "children": "child-1,child-2",
+        "caption": "caption",
+    }
+    assert verified_urls == image_urls
+    assert result["media_pk"] == "published-carousel"
 
 
 def test_instagram_graph_publish_rejects_non_https_image_url(monkeypatch):

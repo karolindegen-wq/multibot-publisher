@@ -4,8 +4,9 @@ from typing import Any
 import httpx
 
 import config
+import sheets_service
 
-THREADS_API_BASE = "https://graph.threads.net/v1.0"
+THREADS_API_BASE = "https://graph.threads.com/v1.0"
 
 
 def get_status() -> dict[str, bool]:
@@ -30,11 +31,12 @@ def publish_photo(image_url: str, caption: str) -> dict[str, Any]:
         raise ValueError(
             f"Threads captions are limited to 500 characters; received {len(caption)}."
         )
+    sheets_service.verify_public_jpeg_url(image_url)
 
     with httpx.Client(timeout=30.0) as client:
         create_response = client.post(
             f"{THREADS_API_BASE}/{config.THREADS_USER_ID}/threads",
-            params={
+            data={
                 "media_type": "IMAGE",
                 "image_url": image_url,
                 "text": caption,
@@ -79,7 +81,7 @@ def publish_photo(image_url: str, caption: str) -> dict[str, Any]:
 
         publish_response = client.post(
             f"{THREADS_API_BASE}/{config.THREADS_USER_ID}/threads_publish",
-            params={
+            data={
                 "creation_id": container_id,
                 "access_token": config.THREADS_ACCESS_TOKEN,
             },
@@ -114,13 +116,15 @@ def publish_carousel(image_urls: list[str], caption: str) -> dict[str, Any]:
         raise ValueError(
             f"Threads captions are limited to 500 characters; received {len(caption)}."
         )
+    for image_url in image_urls:
+        sheets_service.verify_public_jpeg_url(image_url)
 
     with httpx.Client(timeout=30.0) as client:
         child_ids: list[str] = []
         for image_url in image_urls:
             child_response = client.post(
                 f"{THREADS_API_BASE}/{config.THREADS_USER_ID}/threads",
-                params={
+                data={
                     "media_type": "IMAGE",
                     "image_url": image_url,
                     "is_carousel_item": "true",
@@ -138,7 +142,7 @@ def publish_carousel(image_urls: list[str], caption: str) -> dict[str, Any]:
 
         create_response = client.post(
             f"{THREADS_API_BASE}/{config.THREADS_USER_ID}/threads",
-            params={
+            data={
                 "media_type": "CAROUSEL",
                 "children": ",".join(child_ids),
                 "text": caption,
@@ -182,7 +186,7 @@ def publish_carousel(image_urls: list[str], caption: str) -> dict[str, Any]:
 
         publish_response = client.post(
             f"{THREADS_API_BASE}/{config.THREADS_USER_ID}/threads_publish",
-            params={
+            data={
                 "creation_id": container_id,
                 "access_token": config.THREADS_ACCESS_TOKEN,
             },

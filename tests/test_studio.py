@@ -268,7 +268,8 @@ def test_threads_photo_creates_waits_and_publishes_container(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-        def post(self, url, params):
+        def post(self, url, **kwargs):
+            params = kwargs["data"]
             self.calls.append(("post", url, params))
             if url.endswith("/threads_publish"):
                 return FakeResponse({"id": "published-123"})
@@ -279,6 +280,7 @@ def test_threads_photo_creates_waits_and_publishes_container(monkeypatch):
             return FakeResponse({"status": "FINISHED"})
 
     monkeypatch.setattr(threads_service.httpx, "Client", FakeClient)
+    monkeypatch.setattr(sheets_service, "verify_public_jpeg_url", lambda _url: None)
     result = threads_service.publish_photo("https://example.com/image.jpg", "caption")
     assert result["success"] is True
     assert result["media_id"] == "published-123"

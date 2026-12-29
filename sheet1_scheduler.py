@@ -168,18 +168,17 @@ def _public_jpeg_url(image_path: str, dest_stem: str) -> str:
     filename = f"{re.sub(r'[^A-Za-z0-9_-]', '_', dest_stem)}.jpg"
     dest = TEMP_MEDIA_DIR / filename
     image.save(dest, format="JPEG", quality=92)
-    return f"{config.PUBLIC_BASE_URL}/api/sheet1/media/{filename}"
+    public_url = f"{config.PUBLIC_BASE_URL}/api/sheet1/media/{filename}"
+    sheets_service.verify_public_jpeg_url(public_url)
+    return public_url
 
 
 def _public_platform_image_url(source_url: str, image_path: str, dest_stem: str) -> str:
-    parsed = urlsplit(source_url)
-    if (
-        parsed.scheme == "https"
-        and parsed.netloc
-        and "drive.google.com" not in parsed.netloc.lower()
-        and not parsed.path.startswith("/api/sheet1/media/")
-    ):
+    try:
+        sheets_service.verify_public_jpeg_url(source_url)
         return source_url
+    except (ValueError, httpx.HTTPError):
+        pass
     return _public_jpeg_url(image_path, dest_stem)
 
 

@@ -22,6 +22,7 @@ import httpx
 from PIL import Image
 
 import config
+import sheets_service
 
 IG_MEDIA_DIR = config.DATA_DIR / "ig_media"
 IG_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
@@ -69,6 +70,7 @@ def _publish_graph_image(image_url: str, caption: str) -> dict[str, Any]:
         raise ValueError(
             "Instagram Graph API publishing requires a publicly reachable HTTPS image URL."
         )
+    sheets_service.verify_public_jpeg_url(image_url)
 
     base_url = config.INSTAGRAM_GRAPH_API_BASE_URL
     account_id = config.INSTAGRAM_ACCOUNT_ID
@@ -137,6 +139,8 @@ def _publish_graph_carousel(image_urls: list[str], caption: str) -> dict[str, An
         raise ValueError("Instagram carousels require between 2 and 10 images.")
     if any(urlsplit(url).scheme != "https" or not urlsplit(url).netloc for url in image_urls):
         raise ValueError("Instagram Graph API publishing requires publicly reachable HTTPS image URLs.")
+    for image_url in image_urls:
+        sheets_service.verify_public_jpeg_url(image_url)
 
     base_url = config.INSTAGRAM_GRAPH_API_BASE_URL
     account_id = config.INSTAGRAM_ACCOUNT_ID
