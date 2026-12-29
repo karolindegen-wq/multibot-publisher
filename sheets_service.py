@@ -19,6 +19,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote, urlsplit
 
 import config
 import database
@@ -165,10 +166,45 @@ def _detect_header_row(all_values: list[list[str]], fallback: int = 1) -> int:
 
 
 def split_media_urls(raw: str) -> list[str]:
-    """Split semicolon-separated Image_URL / Video_URL strings into clean URLs."""
+    """Split and normalize semicolon-separated Image_URL / Video_URL entries."""
     if not raw:
         return []
-    return [u.strip() for u in re.split(r"\s*;\s*", str(raw)) if u.strip()]
+    return [
+        normalize_media_url(entry.strip())
+        for entry in str(raw).split(";")
+        if entry.strip()
+    ]
+
+
+def normalize_media_url(url: str) -> str:
+    """Normalize legacy Drive share links and resolve filename-only media entries."""
+    value = (url or "").strip()
+    if not value:
+        return ""
+
+    parsed = urlsplit(value)
+    if parsed.scheme and parsed.netloc:
+        if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+            share_link = re.fullmatch(
+                r"/file/d/([A-Za-z0-9_-]+)/view.*",
+                parsed.path,
+                flags=re.IGNORECASE,
+            )
+            open_link = re.fullmatch(r"/open", parsed.path, flags=re.IGNORECASE)
+            file_id = share_link.group(1) if share_link else ""
+            if open_link:
+                file_id = next(
+                    iter(re.findall(r"(?:^|&)id=([A-Za-z0-9_-]+)(?:&|$)", parsed.query)),
+                    "",
+                )
+            if file_id:
+                return f"https://drive.google.com/uc?export=download&id={file_id}"
+        return value
+
+    if config.PUBLIC_BASE_URL:
+        filename = quote(value.lstrip("/"), safe="")
+        return f"{config.PUBLIC_BASE_URL}/api/sheet1/media/{filename}"
+    return value
 
 
 def split_platforms(raw: str) -> list[str]:

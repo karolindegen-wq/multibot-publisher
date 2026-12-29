@@ -86,14 +86,18 @@ async function loadInstagramStatus() {
   try {
     const ig = await api("/api/instagram/status?verify=false");
     const badge = $("igStatusBadge");
-    if (ig.session_found) {
-      badge.textContent = "IG: Session Ready";
+    if (ig.configured) {
+      badge.textContent = "IG: API Ready";
       badge.className = "pill pill-green";
-      badge.title = `Using ${ig.session_path}`;
-    } else {
-      badge.textContent = "IG: No Session";
+      badge.title = "Instagram API credentials are configured. Single-image publishing uses the Graph API; Reels and multi-image carousels still use the instagrapi session.";
+    } else if (ig.session_found) {
+      badge.textContent = "IG: Unverified Session";
       badge.className = "pill pill-amber";
-      badge.title = ig.error || "Missing session.json";
+      badge.title = `Session settings found at ${ig.session_path}; live account status has not been checked.`;
+    } else {
+      badge.textContent = "IG: Not Configured";
+      badge.className = "pill pill-amber";
+      badge.title = "Set INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN for API readiness, or configure an instagrapi session for Instagram publishing.";
     }
   } catch (_) {}
 }

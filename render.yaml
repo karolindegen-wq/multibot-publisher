@@ -26,6 +26,8 @@ services:
         sync: false
       - key: GOOGLE_CREDS_JSON
         sync: false
+      - key: IG_SESSION_JSON
+        sync: false
       - key: TT_CLIENT_KEY
         sync: false
       - key: TT_CLIENT_SECRET
@@ -39,6 +41,10 @@ services:
       - key: THREADS_USER_ID
         sync: false
       - key: THREADS_ACCESS_TOKEN
+        sync: false
+      - key: INSTAGRAM_ACCOUNT_ID
+        sync: false
+      - key: INSTAGRAM_ACCESS_TOKEN
         sync: false
       - key: YOUTUBE_CLIENT_ID
         sync: false

@@ -54,8 +54,17 @@ FB_GRAPH_VERSION = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
 THREADS_USER_ID = os.getenv("THREADS_USER_ID", "").strip()
 THREADS_ACCESS_TOKEN = os.getenv("THREADS_ACCESS_TOKEN", "").strip()
 
+# Instagram Graph API credentials
+INSTAGRAM_ACCOUNT_ID = os.getenv("INSTAGRAM_ACCOUNT_ID", "").strip()
+INSTAGRAM_ACCESS_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
+INSTAGRAM_GRAPH_API_BASE_URL = os.getenv(
+    "INSTAGRAM_GRAPH_API_BASE_URL",
+    f"https://graph.facebook.com/{FB_GRAPH_VERSION}",
+).strip().rstrip("/")
+
 # Instagram (instagrapi session.json — falls back to sibling multiBot/session.json)
 IG_SESSION_FILE = os.getenv("IG_SESSION_FILE", "").strip()
+IG_SESSION_JSON = os.getenv("IG_SESSION_JSON", "").strip()
 DEFAULT_IG_SESSIONS = [
     BASE_DIR / "session.json",
     BASE_DIR.parent / "multiBot" / "session.json",

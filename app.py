@@ -130,6 +130,16 @@ def api_get_product(product_id: int):
     return {"product": product}
 
 
+@app.get("/api/sheet1/media/{filename}")
+def api_get_sheet1_media(filename: str):
+    if Path(filename).name != filename or not filename.lower().endswith(".jpg"):
+        raise HTTPException(status_code=404, detail="Media not found")
+    media_path = (sheet1_scheduler.TEMP_MEDIA_DIR / filename).resolve()
+    if media_path.parent != sheet1_scheduler.TEMP_MEDIA_DIR.resolve() or not media_path.is_file():
+        raise HTTPException(status_code=404, detail="Media not found")
+    return FileResponse(media_path, media_type="image/jpeg")
+
+
 @app.get("/api/products/{product_id}/image")
 def api_get_product_image(product_id: int):
     product = database.get_product_detail(product_id)
@@ -750,16 +760,27 @@ def api_threads_publish(req: MetaPublishRequest):
 class Sheet1RunRequest(BaseModel):
     dry_run: bool = True
     platforms: str = ""
+    skip_platforms: list[str] = Field(default_factory=list)
+    row_num: Optional[int] = Field(None, ge=2)
     limit: Optional[int] = None
     tiktok_mode: str = Field("inbox_draft", pattern="^(inbox_draft|photo_as_video)$")
 
 
 @app.post("/api/sheet1/run-due")
 def api_sheet1_run_due(req: Sheet1RunRequest):
+    allowed = set(sheets_service.split_platforms(req.platforms)) if req.platforms else None
+    skipped = set(sheets_service.split_platforms(",".join(req.skip_platforms)))
+    unknown_skips = skipped - set(sheet1_scheduler.PLATFORM_COLUMN_MAP)
+    if unknown_skips:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported platform(s) in skip_platforms: {', '.join(sorted(unknown_skips))}",
+        )
     try:
-        allowed = set(sheets_service.split_platforms(req.platforms)) if req.platforms else None
         return sheet1_scheduler.run_sheet1_cycle(
             allowed_platforms=allowed,
+            skip_platforms=skipped,
+            target_row_num=req.row_num,
             dry_run=req.dry_run,
             limit=req.limit,
             tiktok_mode=req.tiktok_mode,
@@ -825,9 +846,27 @@ def api_instagram_publish(req: InstagramPublishRequest):
                 )
                 res = instagram_service.publish_reel(mp4_path, caption)
             elif len(image_paths) > 1:
-                res = instagram_service.publish_carousel(image_paths, caption, output_stem=product["post_id"])
+                image_urls = [
+                    instagram_service.resolve_public_image_url(url, product["id"])
+                    for url in direct_urls
+                ]
+                res = instagram_service.publish_carousel(
+                    image_paths,
+                    caption,
+                    output_stem=product["post_id"],
+                    image_urls=image_urls,
+                )
             else:
-                res = instagram_service.publish_photo(image_paths[0], caption, output_stem=product["post_id"])
+                image_url = instagram_service.resolve_public_image_url(
+                    direct_urls[0] if direct_urls else "",
+                    product["id"],
+                )
+                res = instagram_service.publish_photo(
+                    image_paths[0],
+                    caption,
+                    output_stem=product["post_id"],
+                    image_url=image_url,
+                )
 
         database.log_publish_action(
             post_id=product["post_id"],

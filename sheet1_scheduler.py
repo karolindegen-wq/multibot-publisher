@@ -22,8 +22,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
 
 import httpx
+from PIL import Image
 
 import config
 import database
@@ -82,6 +84,39 @@ def download_media_url(url: str, dest_stem: str, expect_video: bool = False) -> 
     if not u:
         raise ValueError("Empty media URL")
 
+    parsed = urlsplit(u)
+    local_name = ""
+    is_local_media_url = False
+    if not parsed.scheme and not parsed.netloc:
+        local_name = Path(u).name
+    elif (
+        config.PUBLIC_BASE_URL
+        and parsed.netloc.lower() == urlsplit(config.PUBLIC_BASE_URL).netloc.lower()
+        and parsed.path.startswith("/api/sheet1/media/")
+    ):
+        is_local_media_url = True
+        local_name = Path(unquote(parsed.path.rsplit("/", 1)[-1])).name
+    if local_name:
+        local_candidates = (
+            TEMP_MEDIA_DIR / local_name,
+            config.DATA_DIR / local_name,
+            config.UPLOAD_DIR / local_name,
+            config.DATA_DIR / "ig_media" / local_name,
+            config.BASE_DIR / local_name,
+            config.BASE_DIR / "public_site" / local_name,
+        )
+        local_source = next((path for path in local_candidates if path.is_file()), None)
+        if local_source is not None:
+            ext = ".mp4" if expect_video else (local_source.suffix.lower() or ".jpg")
+            dest = TEMP_MEDIA_DIR / f"{dest_stem}{ext}"
+            if local_source.resolve() != dest.resolve():
+                dest.write_bytes(local_source.read_bytes())
+            return str(dest)
+        if is_local_media_url:
+            raise FileNotFoundError(
+                f"Relative media file is not present in the app's public media directories: {local_name}"
+            )
+
     if "drive.google.com" in u:
         if not expect_video:
             raw, mime, info = sheets_service.download_drive_image_bytes(u, cache_key=dest_stem)
@@ -126,6 +161,55 @@ def download_media_url(url: str, dest_stem: str, expect_video: bool = False) -> 
         return str(dest)
 
 
+def _public_jpeg_url(image_path: str, dest_stem: str) -> str:
+    if not config.PUBLIC_BASE_URL.startswith("https://"):
+        raise ValueError("A public HTTPS PUBLIC_BASE_URL is required to serve Meta/Threads images.")
+    image = Image.open(image_path).convert("RGB")
+    filename = f"{re.sub(r'[^A-Za-z0-9_-]', '_', dest_stem)}.jpg"
+    dest = TEMP_MEDIA_DIR / filename
+    image.save(dest, format="JPEG", quality=92)
+    return f"{config.PUBLIC_BASE_URL}/api/sheet1/media/{filename}"
+
+
+def _public_platform_image_url(source_url: str, image_path: str, dest_stem: str) -> str:
+    parsed = urlsplit(source_url)
+    if (
+        parsed.scheme == "https"
+        and parsed.netloc
+        and "drive.google.com" not in parsed.netloc.lower()
+        and not parsed.path.startswith("/api/sheet1/media/")
+    ):
+        return source_url
+    return _public_jpeg_url(image_path, dest_stem)
+
+
+def _platform_succeeded(value: str) -> bool:
+    return (value or "").strip().lower() == "success" or (value or "").strip().lower().startswith("success |")
+
+
+def _platform_failed(value: str) -> bool:
+    return (value or "").strip().lower() == "fail" or (value or "").strip().lower().startswith("fail |")
+
+
+def _platform_status(result: dict[str, Any], outcome: str, error: str = "") -> str:
+    if outcome != "success":
+        return f"fail | {error}"[:500] if error else "fail"
+    details = []
+    identifier = (
+        result.get("media_pk")
+        or result.get("post_id")
+        or result.get("media_id")
+        or result.get("publish_id")
+        or result.get("video_id")
+    )
+    url = result.get("post_url") or result.get("video_url")
+    if identifier:
+        details.append(f"id={identifier}")
+    if url:
+        details.append(f"url={url}")
+    return f"success | {'; '.join(details)}"[:500] if details else "success"
+
+
 def _format_caption(resolved: dict[str, Any], max_chars: int = 2200) -> str:
     if resolved.get("platform_caption"):
         return resolved["platform_caption"][:max_chars]
@@ -139,10 +223,15 @@ def _append_journal(existing: str, entry: str) -> str:
     return f"{existing}\n{line}".strip()[:1000] if existing else line[:1000]
 
 
-def fetch_due_sheet1_rows(allowed_platforms: Optional[set[str]] = None) -> tuple[Any, dict[str, int], list[dict[str, Any]]]:
+def fetch_due_sheet1_rows(
+    allowed_platforms: Optional[set[str]] = None,
+    skip_platforms: Optional[set[str]] = None,
+    target_row_num: Optional[int] = None,
+    include_completed: bool = False,
+) -> tuple[Any, dict[str, int], list[dict[str, Any]]]:
     """
     Fetch Sheet1 rows where Scheduled_Time <= now (past-dated & due rows execute immediately!)
-    and at least one target platform has not yet recorded 'success'.
+    and at least one target platform is pending or explicitly skipped for this run.
     """
     ws = sheets_service._open_scheduler_worksheet(SHEET_TAB)
     all_values = ws.get_all_values()
@@ -155,6 +244,8 @@ def fetch_due_sheet1_rows(allowed_platforms: Optional[set[str]] = None) -> tuple
     due: list[dict[str, Any]] = []
 
     for row_num, raw_row in enumerate(all_values[1:], start=2):
+        if target_row_num is not None and row_num != target_row_num:
+            continue
         if not any(c.strip() for c in raw_row):
             continue
         row = {headers[i]: (raw_row[i] if i < len(raw_row) else "").strip() for i in range(len(headers)) if headers[i]}
@@ -169,14 +260,24 @@ def fetch_due_sheet1_rows(allowed_platforms: Optional[set[str]] = None) -> tuple
         if not platforms:
             continue
 
-        # Only keep platforms that haven't already succeeded
+        # Keep pending and explicitly skipped platforms separate so a retry
+        # can report partial work without marking skipped targets complete.
         pending_platforms = []
+        skipped_platforms = []
+        completed_platforms = []
         for p in platforms:
             col_name = PLATFORM_COLUMN_MAP.get(p)
             existing_val = row.get(col_name, "").strip().lower() if col_name else ""
-            if existing_val != "success":
-                pending_platforms.append(p)
-        if not pending_platforms:
+            if _platform_succeeded(existing_val):
+                completed_platforms.append(p)
+            else:
+                if p in (skip_platforms or set()):
+                    skipped_platforms.append(p)
+                else:
+                    pending_platforms.append(p)
+        if not pending_platforms and not skipped_platforms and not (
+            include_completed and completed_platforms
+        ):
             continue
 
         image_urls = sheets_service.split_media_urls(row.get("Image_URL", ""))
@@ -191,6 +292,8 @@ def fetch_due_sheet1_rows(allowed_platforms: Optional[set[str]] = None) -> tuple
             "scheduled_dt": sched_dt.isoformat(),
             "raw_row": row,
             "pending_platforms": pending_platforms,
+            "skipped_platforms": skipped_platforms,
+            "completed_platforms": completed_platforms,
             "all_platforms": sheets_service.split_platforms(row.get("Platforms", "")),
             "image_urls": image_urls,
             "video_urls": video_urls,
@@ -207,10 +310,17 @@ def run_sheet1_cycle(
     dry_run: bool = False,
     limit: Optional[int] = None,
     tiktok_mode: str = "inbox_draft",
+    skip_platforms: Optional[set[str]] = None,
+    target_row_num: Optional[int] = None,
 ) -> dict[str, Any]:
     """Execute one Sheet1 scheduling cycle."""
     database.init_db()
-    ws, col_map, due = fetch_due_sheet1_rows(allowed_platforms=allowed_platforms)
+    ws, col_map, due = fetch_due_sheet1_rows(
+        allowed_platforms=allowed_platforms,
+        skip_platforms=skip_platforms,
+        target_row_num=target_row_num,
+        include_completed=dry_run,
+    )
     if limit and limit > 0:
         due = due[:limit]
 
@@ -228,11 +338,28 @@ def run_sheet1_cycle(
                 "scheduled_time": item["scheduled_time"],
                 "title": item["title"],
                 "pending_platforms": pending,
+                "skipped_platforms": item["skipped_platforms"],
+                "completed_platforms": item["completed_platforms"],
                 "format": item["format"],
                 "image_count": len(item["image_urls"]),
                 "video_count": len(item["video_urls"]),
                 "image_urls": item["image_urls"],
+                "video_urls": item["video_urls"],
                 "status": "DRY_RUN",
+            })
+            continue
+
+        skipped_platforms = item["skipped_platforms"]
+        if not pending:
+            summary.append({
+                "row_num": row_num,
+                "post_id": post_id,
+                "title": item["title"],
+                "format": item["format"],
+                "outcomes": {plat: "skipped" for plat in skipped_platforms},
+                "skipped_platforms": skipped_platforms,
+                "result": "skipped",
+                "journal": "",
             })
             continue
 
@@ -250,9 +377,13 @@ def run_sheet1_cycle(
         except Exception as exc:
             media_error = f"Media download failed: {exc}"
 
-        journal_notes: list[str] = []
+        journal_notes: list[str] = [
+            f"{plat}=skipped (excluded by this run)" for plat in skipped_platforms
+        ]
         published_urls: list[str] = []
-        platform_outcomes: dict[str, str] = {}
+        platform_outcomes: dict[str, str] = {
+            plat: "skipped" for plat in skipped_platforms
+        }
 
         for plat in pending:
             col_name = PLATFORM_COLUMN_MAP.get(plat)
@@ -260,29 +391,61 @@ def run_sheet1_cycle(
                 platform_outcomes[plat] = "fail"
                 journal_notes.append(f"{plat}=fail ({media_error[:140]})")
                 if col_name and col_name in col_map:
-                    ws.update_cell(row_num, col_map[col_name], "fail")
+                    try:
+                        ws.update_cell(
+                            row_num,
+                            col_map[col_name],
+                            _platform_status({}, "fail", media_error),
+                        )
+                    except Exception as exc:
+                        journal_notes.append(
+                            f"{plat}=status_write_fail ({str(exc)[:120]})"
+                        )
                 continue
 
-            resolved = sync_helper.resolve_publish_payload(
-                {
-                    "Post_ID": post_id,
-                    "Platform": "instagram" if plat in ("facebook", "threads") else plat,
-                    "Content_Title": row.get("Content Title", ""),
-                    "Description": row.get("Description", ""),
-                    "Hashtags": row.get("Hashtags", ""),
-                    "Caption_Long": row.get("Caption_Long", ""),
-                }
-            )
-            caption = _format_caption(resolved)
-
+            resolved: dict[str, Any] = {}
+            platform_result: dict[str, Any] = {}
+            err_str = ""
             try:
+                resolved = sync_helper.resolve_publish_payload(
+                    {
+                        "Post_ID": post_id,
+                        "Platform": "instagram" if plat in ("facebook", "threads") else plat,
+                        "Content_Title": row.get("Content Title", ""),
+                        "Description": row.get("Description", ""),
+                        "Hashtags": row.get("Hashtags", ""),
+                        "Caption_Long": row.get("Caption_Long", ""),
+                    }
+                )
+                caption = _format_caption(resolved)
                 if plat == "instagram":
                     if video_path:
                         res = instagram_service.publish_reel(video_path, caption)
                     elif len(image_paths) > 1 or item["is_carousel"]:
-                        res = instagram_service.publish_carousel(image_paths, caption, output_stem=post_id)
+                        public_image_urls = [
+                            _public_platform_image_url(url, path, f"{post_id}_img_{idx}")
+                            for idx, (url, path) in enumerate(
+                                zip(item["image_urls"], image_paths), start=1
+                            )
+                        ]
+                        res = instagram_service.publish_carousel(
+                            image_paths,
+                            caption,
+                            output_stem=post_id,
+                            image_urls=public_image_urls,
+                        )
                     elif image_paths:
-                        res = instagram_service.publish_photo(image_paths[0], caption, output_stem=post_id)
+                        image_url = _public_platform_image_url(
+                            item["image_urls"][0] if item["image_urls"] else "",
+                            image_paths[0],
+                            f"{post_id}_img_1",
+                        )
+                        res = instagram_service.publish_photo(
+                            image_paths[0],
+                            caption,
+                            output_stem=post_id,
+                            image_url=image_url,
+                        )
                     else:
                         raise ValueError("No Image_URL or Video_URL provided.")
                     platform_outcomes[plat] = "success"
@@ -291,28 +454,35 @@ def run_sheet1_cycle(
                     journal_notes.append(f"instagram=success ({res.get('media_type')}, {res.get('post_url') or res.get('media_pk')})")
 
                 elif plat in ("facebook", "threads"):
-                    if video_path or len(image_paths) != 1:
-                        raise ValueError(
-                            f"{plat.title()} scheduled publishing currently requires exactly one image."
-                        )
+                    if video_path or not image_paths:
+                        raise ValueError(f"{plat.title()} scheduled publishing requires image media.")
                     if plat == "facebook":
-                        res = facebook_service.publish_photo(image_paths[0], caption)
-                    else:
-                        direct_urls = item["image_urls"]
-                        if len(direct_urls) == 1 and direct_urls[0].startswith("https://") and "drive.google.com" not in direct_urls[0]:
-                            threads_image_url = direct_urls[0]
+                        if len(image_paths) > 1 or item["is_carousel"]:
+                            res = facebook_service.publish_carousel(image_paths, caption)
                         else:
-                            product = database.get_product_by_post_id(post_id)
-                            if not product or not config.PUBLIC_BASE_URL:
-                                raise ValueError(
-                                    "Threads requires a public HTTPS image URL. For Drive or local media, "
-                                    "sync the product and configure PUBLIC_BASE_URL."
-                                )
-                            threads_image_url = (
-                                f"{config.PUBLIC_BASE_URL}/api/products/{product['id']}/image"
+                            res = facebook_service.publish_photo(image_paths[0], caption)
+                    else:
+                        threads_image_urls = [
+                            _public_platform_image_url(
+                                url, path, f"{post_id}_img_{idx}"
                             )
-                        res = threads_service.publish_photo(threads_image_url, caption)
+                            for idx, (url, path) in enumerate(
+                                zip(item["image_urls"], image_paths), start=1
+                            )
+                        ]
+                        if len(threads_image_urls) > 1 or item["is_carousel"]:
+                            res = threads_service.publish_carousel(
+                                threads_image_urls, caption
+                            )
+                        elif threads_image_urls:
+                            res = threads_service.publish_photo(
+                                threads_image_urls[0], caption
+                            )
+                        else:
+                            raise ValueError("No Image_URL provided for Threads.")
                     platform_outcomes[plat] = "success"
+                    if res.get("post_url"):
+                        published_urls.append(str(res["post_url"]))
                     journal_notes.append(
                         f"{plat}=success (media_id={res.get('media_id')})"
                     )
@@ -357,6 +527,7 @@ def run_sheet1_cycle(
                         video_path=yt_video,
                         title=yt_title,
                         description=yt_description,
+                        privacy_status="unlisted",
                     )
                     platform_outcomes[plat] = "success"
                     if res.get("video_url"):
@@ -367,32 +538,36 @@ def run_sheet1_cycle(
 
                 else:
                     raise NotImplementedError(f"Platform '{plat}' publisher not yet connected in Sheet1 runner.")
-
-                if col_name and col_name in col_map:
-                    ws.update_cell(row_num, col_map[col_name], "success")
-                database.log_publish_action(
-                    post_id=post_id,
-                    version_id=resolved.get("version_id"),
-                    source_used=resolved.get("source", "original"),
-                    platform=plat,
-                    resolved_title=resolved.get("title", ""),
-                    action=f"sheet1_{plat}_success",
-                    details=journal_notes[-1],
-                )
+                platform_result = res
             except Exception as exc:
                 err_str = str(exc)[:180]
                 platform_outcomes[plat] = "fail"
                 journal_notes.append(f"{plat}=fail ({err_str})")
-                if col_name and col_name in col_map:
-                    ws.update_cell(row_num, col_map[col_name], "fail")
+            outcome = platform_outcomes[plat]
+            if col_name and col_name in col_map:
+                try:
+                    ws.update_cell(
+                        row_num,
+                        col_map[col_name],
+                        _platform_status(platform_result, outcome, err_str),
+                    )
+                except Exception as exc:
+                    journal_notes.append(
+                        f"{plat}=status_write_fail ({str(exc)[:120]})"
+                    )
+            try:
                 database.log_publish_action(
                     post_id=post_id,
                     version_id=resolved.get("version_id"),
                     source_used=resolved.get("source", "original"),
                     platform=plat,
                     resolved_title=resolved.get("title", ""),
-                    action=f"sheet1_{plat}_fail",
-                    details=err_str,
+                    action=f"sheet1_{plat}_{outcome}",
+                    details=journal_notes[-1],
+                )
+            except Exception as exc:
+                journal_notes.append(
+                    f"{plat}=publish_log_fail ({str(exc)[:120]})"
                 )
 
         # Update Journal_Log, Published_URL, Result, Status on Sheet1
@@ -405,14 +580,34 @@ def run_sheet1_cycle(
             combined = "; ".join(dict.fromkeys([u for u in (existing_pub, *published_urls) if u]))
             ws.update_cell(row_num, col_map["Published_URL"], combined)
 
-        ok_count = sum(1 for v in platform_outcomes.values() if v == "success")
-        fail_count = sum(1 for v in platform_outcomes.values() if v == "fail")
-        if ok_count > 0 and fail_count == 0:
+        overall_outcomes: dict[str, str] = {}
+        for platform in item["all_platforms"]:
+            if platform in platform_outcomes:
+                overall_outcomes[platform] = platform_outcomes[platform]
+                continue
+            col_name = PLATFORM_COLUMN_MAP.get(platform)
+            existing = row.get(col_name, "").strip().lower() if col_name else ""
+            overall_outcomes[platform] = (
+                "success"
+                if _platform_succeeded(existing)
+                else "fail"
+                if _platform_failed(existing)
+                else "pending"
+            )
+
+        ok_count = sum(1 for value in overall_outcomes.values() if value == "success")
+        fail_count = sum(1 for value in overall_outcomes.values() if value == "fail")
+        incomplete_count = sum(
+            1 for value in overall_outcomes.values() if value in ("pending", "skipped")
+        )
+        if ok_count > 0 and fail_count == 0 and incomplete_count == 0:
             result_val, status_val = "success", "published"
-        elif ok_count > 0 and fail_count > 0:
+        elif ok_count > 0:
             result_val, status_val = "partial", "partial"
-        else:
+        elif fail_count > 0:
             result_val, status_val = "fail", "failed"
+        else:
+            result_val, status_val = "pending", "pending"
 
         if "Result" in col_map:
             ws.update_cell(row_num, col_map["Result"], result_val)
@@ -425,6 +620,7 @@ def run_sheet1_cycle(
             "title": item["title"],
             "format": item["format"],
             "outcomes": platform_outcomes,
+            "skipped_platforms": skipped_platforms,
             "result": result_val,
             "journal": " | ".join(journal_notes),
         })
@@ -440,6 +636,7 @@ def run_sheet1_cycle(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ContentCalendar Sheet1 Scheduled Publisher")
     parser.add_argument("--platforms", type=str, default="", help="Comma-separated filter (e.g., instagram or tiktok,instagram)")
+    parser.add_argument("--skip-platforms", type=str, default="", help="Comma-separated platforms to skip for this run")
     parser.add_argument("--dry-run", action="store_true", help="List due/past-dated Sheet1 rows without posting")
     parser.add_argument("--once", action="store_true", help="Run one cycle and exit")
     parser.add_argument("--limit", type=int, default=0, help="Max rows to process in one cycle (0 = all)")
@@ -448,8 +645,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     allowed = set(sheets_service.split_platforms(args.platforms)) if args.platforms else None
+    skipped = set(sheets_service.split_platforms(args.skip_platforms))
+    unknown_skips = skipped - set(PLATFORM_COLUMN_MAP)
+    if unknown_skips:
+        parser.error(f"Unsupported platform(s) in --skip-platforms: {', '.join(sorted(unknown_skips))}")
     res = run_sheet1_cycle(
         allowed_platforms=allowed,
+        skip_platforms=skipped,
         dry_run=args.dry_run,
         limit=args.limit or None,
         tiktok_mode=args.tiktok_mode,
@@ -463,7 +665,11 @@ if __name__ == "__main__":
         while True:
             time.sleep(args.interval)
             try:
-                tick = run_sheet1_cycle(allowed_platforms=allowed, tiktok_mode=args.tiktok_mode)
+                tick = run_sheet1_cycle(
+                    allowed_platforms=allowed,
+                    skip_platforms=skipped,
+                    tiktok_mode=args.tiktok_mode,
+                )
                 if tick["matched"]:
                     print(f"[{datetime.now().strftime('%H:%M:%S')}] Processed {tick['matched']} due row(s)")
                     for r in tick["results"]:

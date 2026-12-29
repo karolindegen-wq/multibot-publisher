@@ -249,8 +249,13 @@ def test_sheet1_scheduler_publishes_youtube_slideshow(monkeypatch):
         "video_path": "scheduled.mp4",
         "title": "Sheet video",
         "description": "Scheduled description\n\n#scheduled",
+        "privacy_status": "unlisted",
     }
-    assert (2, "YouTube", "success") in updates
+    assert (
+        2,
+        "YouTube",
+        "success | id=scheduled-123; url=https://www.youtube.com/watch?v=scheduled-123",
+    ) in updates
     assert (
         2,
         "Published_URL",
