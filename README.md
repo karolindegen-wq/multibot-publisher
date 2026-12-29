@@ -43,7 +43,7 @@ The project-root `credentials.json` is a Google service-account key for Sheets/D
 
 In Render **Environment**, set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, then deploy. Click **Connect YouTube** in the app and authorize the channel. The callback page displays the refresh token once; add it to Render as `YOUTUBE_REFRESH_TOKEN`, save, and redeploy. The defaults are category `22` and privacy `unlisted`. Keep all credentials private and never commit them.
 
-The studio's **Post to YouTube** action converts selected product image(s) to a short MP4 slideshow and uploads it. For Sheet1 automation, add `youtube` to `Platforms`, include a `YouTube` status column, and provide either a `Video_URL` or one or more `Image_URL` values. The scheduler uploads the video directly or creates a slideshow, then records the result and video link. Dry-run with `/api/sheet1/run-due` before publishing. The web service does not poll automatically: call that endpoint from an external scheduler or run `python sheet1_scheduler.py` as a persistent process. Google may restrict uploads from an unverified API project to private visibility until it passes the YouTube API audit.
+The studio's **Post to YouTube** action converts selected product image(s) to a short MP4 slideshow and uploads it. For Sheet1 automation, add `youtube` to `Platforms`, include a `YouTube` status column, and provide either a `Video_URL` or one or more `Image_URL` values. The scheduler uploads the video directly or creates a slideshow, then records the result and video link. Dry-run with `/api/sheet1/run-due` before publishing. The web service does not poll automatically: call that endpoint from an external scheduler targeting Render or run a persistent Render worker. Do not run scheduled/live publishes from localhost. Google may restrict uploads from an unverified API project to private visibility until it passes the YouTube API audit.
 
 ### Instagram API and session status
 
@@ -65,6 +65,8 @@ Set `INSTAGRAM_ACCOUNT_ID` and `INSTAGRAM_ACCESS_TOKEN` to show **IG: API Ready*
 ```
 
 Use the dry run to confirm which due rows would be affected before changing `dry_run` to `false`. Each platform is handled independently: a platform error is logged as a failure and does not stop the later platform attempts. A skipped target remains pending in its platform column, and a row with successful and skipped/failed targets is marked `partial`, not `published`. TikTok uses an inbox draft by default.
+
+Scheduled/live publishes must run from the Render service at `https://multibot-caption-studio.onrender.com`; do not run the local scheduler for live publishing. Local runs are for tests and dry runs only. The TikTok inbox-draft endpoint uploads an MP4 and does not accept a title, description, caption, or hashtags. Add a `caption_fallback` column immediately after `TikTok` in `Sheet1`; successful inbox drafts write a ready-to-paste caption with inline hashtags there. Keep this video-upload flow; do not switch to TikTok `PULL_FROM_URL` until the app and URL prefix are verified.
 
 ## Render Secrets
 

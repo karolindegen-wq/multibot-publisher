@@ -39,6 +39,7 @@ import tiktok_service
 import youtube_service
 
 SHEET_TAB = "Sheet1"
+TIKTOK_CAPTION_FALLBACK_COLUMN = "caption_fallback"
 
 PLATFORM_COLUMN_MAP = {
     "instagram": "Instagram",
@@ -216,6 +217,40 @@ def _format_caption(resolved: dict[str, Any], max_chars: int = 2200) -> str:
     return "\n\n".join(parts)[:max_chars]
 
 
+def _format_tiktok_caption_fallback(
+    resolved: dict[str, Any], max_chars: int = 4000
+) -> str:
+    caption = str(resolved.get("platform_caption") or "").strip()
+    if not caption:
+        caption = str(resolved.get("caption_long") or "").strip()
+    if not caption:
+        parts = [
+            str(resolved.get(key) or "").strip()
+            for key in ("title", "description")
+            if str(resolved.get(key) or "").strip()
+        ]
+        caption = "\n\n".join(parts)
+
+    existing_hashtags = {
+        tag.casefold()
+        for tag in re.findall(r"(?<!\w)#[\w]+", caption, flags=re.UNICODE)
+    }
+    missing_hashtags = []
+    for raw_tag in str(resolved.get("hashtags") or "").split():
+        tag = raw_tag.strip(" ,;")
+        if not tag:
+            continue
+        if not tag.startswith("#"):
+            tag = f"#{tag}"
+        if tag.casefold() not in existing_hashtags:
+            missing_hashtags.append(tag)
+            existing_hashtags.add(tag.casefold())
+
+    if missing_hashtags:
+        caption = f"{caption.rstrip()} {' '.join(missing_hashtags)}".strip()
+    return caption[:max_chars]
+
+
 def _append_journal(existing: str, entry: str) -> str:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {entry}"
@@ -386,6 +421,7 @@ def run_sheet1_cycle(
 
         for plat in pending:
             col_name = PLATFORM_COLUMN_MAP.get(plat)
+            tiktok_caption_fallback = ""
             if media_error:
                 platform_outcomes[plat] = "fail"
                 journal_notes.append(f"{plat}=fail ({media_error[:140]})")
@@ -495,7 +531,12 @@ def run_sheet1_cycle(
                         raise ValueError("No Image_URL or Video_URL provided.")
 
                     if tiktok_mode == "inbox_draft":
+                        if TIKTOK_CAPTION_FALLBACK_COLUMN not in col_map:
+                            raise ValueError(
+                                "Sheet1 is missing the caption_fallback column required for TikTok inbox drafts."
+                            )
                         res = tiktok_service.publish_video_to_inbox_draft(tt_video)
+                        tiktok_caption_fallback = _format_tiktok_caption_fallback(resolved)
                     else:
                         res = tiktok_service.publish_video_file(tt_video, caption)
                     platform_outcomes[plat] = "success"
@@ -553,6 +594,21 @@ def run_sheet1_cycle(
                 except Exception as exc:
                     journal_notes.append(
                         f"{plat}=status_write_fail ({str(exc)[:120]})"
+                    )
+            if (
+                plat == "tiktok"
+                and outcome == "success"
+                and tiktok_mode == "inbox_draft"
+            ):
+                try:
+                    ws.update_cell(
+                        row_num,
+                        col_map[TIKTOK_CAPTION_FALLBACK_COLUMN],
+                        tiktok_caption_fallback,
+                    )
+                except Exception as exc:
+                    journal_notes.append(
+                        f"tiktok=caption_fallback_write_fail ({str(exc)[:120]})"
                     )
             try:
                 database.log_publish_action(

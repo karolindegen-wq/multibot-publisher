@@ -30,6 +30,7 @@ def _patch_scheduler(monkeypatch, instagram_failure=None, platform_statuses=None
         "Facebook",
         "Threads",
         "TikTok",
+        "caption_fallback",
         "Journal_Log",
         "Published_URL",
         "Result",
@@ -43,6 +44,7 @@ def _patch_scheduler(monkeypatch, instagram_failure=None, platform_statuses=None
         "#ThisOrThat",
         "https://cdn.example.com/item.jpg",
         "Single Image",
+        "",
         "",
         "",
         "",
@@ -403,6 +405,20 @@ def test_public_platform_image_url_uses_verified_drive_jpeg(monkeypatch):
     assert verified == [source_url]
 
 
+def test_tiktok_caption_fallback_keeps_inline_hashtags_without_duplicates():
+    fallback = sheet1_scheduler._format_tiktok_caption_fallback(
+        {
+            "platform_caption": "New release #Launch",
+            "caption_long": "",
+            "title": "Ignored title",
+            "description": "Ignored description",
+            "hashtags": "#Launch #Style",
+        }
+    )
+
+    assert fallback == "New release #Launch #Style"
+
+
 def test_public_sheet1_media_endpoint_serves_jpeg(tmp_path, monkeypatch):
     media = tmp_path / "asset.jpg"
     Image.new("RGB", (2, 2), "white").save(media, format="JPEG")
@@ -429,6 +445,7 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         "Facebook",
         "Threads",
         "TikTok",
+        "caption_fallback",
         "YouTube",
         "Journal_Log",
         "Published_URL",
@@ -444,6 +461,7 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         "https://cdn.example.com/first.jpg; https://cdn.example.com/second.jpg;",
         "",
         "Carousel",
+        "",
         "",
         "",
         "",
@@ -561,4 +579,9 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         "tiktok": "success",
         "youtube": "success",
     }
+    assert (
+        2,
+        "caption_fallback",
+        "Carousel test\n\nDescription #carousel",
+    ) in worksheet.updates
     assert any("id=yt-id" in value for _, col, value in worksheet.updates if col == "YouTube")
