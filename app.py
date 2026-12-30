@@ -764,6 +764,7 @@ class Sheet1RunRequest(BaseModel):
     row_num: Optional[int] = Field(None, ge=2)
     limit: Optional[int] = None
     tiktok_mode: str = Field("inbox_draft", pattern="^(inbox_draft|photo_as_video)$")
+    youtube_privacy_status: str = Field("public", pattern="^(public|unlisted|private)$")
 
 
 @app.post("/api/sheet1/run-due")
@@ -784,6 +785,7 @@ def api_sheet1_run_due(req: Sheet1RunRequest):
             dry_run=req.dry_run,
             limit=req.limit,
             tiktok_mode=req.tiktok_mode,
+            youtube_privacy_status=req.youtube_privacy_status,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))

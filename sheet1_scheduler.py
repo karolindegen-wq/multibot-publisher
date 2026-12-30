@@ -346,6 +346,7 @@ def run_sheet1_cycle(
     tiktok_mode: str = "inbox_draft",
     skip_platforms: Optional[set[str]] = None,
     target_row_num: Optional[int] = None,
+    youtube_privacy_status: str = "public",
 ) -> dict[str, Any]:
     """Execute one Sheet1 scheduling cycle."""
     database.init_db()
@@ -567,7 +568,7 @@ def run_sheet1_cycle(
                         video_path=yt_video,
                         title=yt_title,
                         description=yt_description,
-                        privacy_status=config.YOUTUBE_DEFAULT_PRIVACY,
+                        privacy_status=youtube_privacy_status,
                     )
                     platform_outcomes[plat] = "success"
                     if res.get("video_url"):
