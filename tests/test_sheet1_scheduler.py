@@ -472,6 +472,9 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         "",
         "",
     ]
+    row_by_header = dict(zip(headers, values))
+    headers.reverse()
+    values = [row_by_header[header] for header in headers]
 
     class Worksheet:
         title = "Sheet1"
@@ -584,4 +587,16 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         "caption_fallback",
         "Carousel test\n\nDescription #carousel",
     ) in worksheet.updates
-    assert any("id=yt-id" in value for _, col, value in worksheet.updates if col == "YouTube")
+    written = {column: value for _, column, value in worksheet.updates}
+    for column, identifier in (
+        ("Instagram", "ig-id"),
+        ("Facebook", "fb-id"),
+        ("Threads", "threads-id"),
+        ("TikTok", "tt-id"),
+        ("YouTube", "yt-id"),
+    ):
+        assert f"id={identifier}" in written[column]
+    assert written["Result"] == "success"
+    assert written["Status"] == "published"
+    assert "youtube.example/watch/yt-id" in written["Published_URL"]
+    assert "youtube=success" in written["Journal_Log"]
