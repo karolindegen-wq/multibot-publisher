@@ -50,9 +50,10 @@ def photo_to_tiktok_mp4(
     image_path: str,
     output_name: Optional[str] = None,
     duration_seconds: int = 5,
-    fps: int = 30,
+    fps: int = 24,
+    size: tuple[int, int] = (720, 1280),
 ) -> str:
-    """Render a vertical 1080x1920 H.264/yuv420p MP4 from a single product image."""
+    """Render a vertical H.264/yuv420p MP4 from a single product image."""
     import imageio_ffmpeg
 
     src_path = Path(image_path)
@@ -64,7 +65,7 @@ def photo_to_tiktok_mp4(
     frame_path = VIDEO_DIR / f"{safe_stem}_frame.jpg"
     out_mp4 = VIDEO_DIR / f"{safe_stem}_tiktok.mp4"
 
-    build_vertical_frame(str(src_path), frame_path)
+    build_vertical_frame(str(src_path), frame_path, size=size)
 
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
@@ -78,10 +79,10 @@ def photo_to_tiktok_mp4(
         "-pix_fmt", "yuv420p",
         "-preset", "fast",
         "-movflags", "+faststart",
-        "-vf", "scale=1080:1920",
+        "-vf", f"scale={size[0]}:{size[1]}",
         str(out_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"ffmpeg conversion failed: {proc.stderr[-500:]}")
 
@@ -92,7 +93,8 @@ def photos_to_slideshow_mp4(
     image_paths: list[str],
     output_name: str = "carousel",
     seconds_per_slide: int = 3,
-    fps: int = 30,
+    fps: int = 24,
+    size: tuple[int, int] = (720, 1280),
 ) -> str:
     """
     Render 1 or more product images into a single vertical 1080x1920 H.264/yuv420p
@@ -103,7 +105,13 @@ def photos_to_slideshow_mp4(
     if not image_paths:
         raise ValueError("At least one image path is required.")
     if len(image_paths) == 1:
-        return photo_to_tiktok_mp4(image_paths[0], output_name=output_name, duration_seconds=max(5, seconds_per_slide), fps=fps)
+        return photo_to_tiktok_mp4(
+            image_paths[0],
+            output_name=output_name,
+            duration_seconds=max(5, seconds_per_slide),
+            fps=fps,
+            size=size,
+        )
 
     safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in output_name)
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -114,7 +122,7 @@ def photos_to_slideshow_mp4(
     last_frame: Optional[Path] = None
     for idx, img_path in enumerate(image_paths, start=1):
         frame_path = VIDEO_DIR / f"{safe_stem}_slide_{idx}.jpg"
-        build_vertical_frame(img_path, frame_path)
+        build_vertical_frame(img_path, frame_path, size=size)
         escaped = str(frame_path.resolve()).replace("\\", "/").replace("'", "'\\''")
         lines.append(f"file '{escaped}'")
         lines.append(f"duration {seconds_per_slide}")
@@ -133,7 +141,7 @@ def photos_to_slideshow_mp4(
         "-f", "concat",
         "-safe", "0",
         "-i", str(list_file),
-        "-vf", "scale=1080:1920",
+        "-vf", f"scale={size[0]}:{size[1]}",
         "-r", str(fps),
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
@@ -141,7 +149,7 @@ def photos_to_slideshow_mp4(
         "-movflags", "+faststart",
         str(out_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"ffmpeg slideshow conversion failed: {proc.stderr[-500:]}")
     return str(out_mp4)
