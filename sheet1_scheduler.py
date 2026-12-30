@@ -567,7 +567,7 @@ def run_sheet1_cycle(
                         video_path=yt_video,
                         title=yt_title,
                         description=yt_description,
-                        privacy_status="unlisted",
+                        privacy_status=config.YOUTUBE_DEFAULT_PRIVACY,
                     )
                     platform_outcomes[plat] = "success"
                     if res.get("video_url"):

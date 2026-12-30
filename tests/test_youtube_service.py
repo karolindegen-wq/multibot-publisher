@@ -75,7 +75,7 @@ def test_publish_video_sends_metadata_and_returns_watch_url(tmp_path, monkeypatc
         video_path,
         title="  Example video  ",
         description="description",
-        privacy_status="unlisted",
+        privacy_status="public",
         category_id="22",
     )
 
@@ -83,15 +83,19 @@ def test_publish_video_sends_metadata_and_returns_watch_url(tmp_path, monkeypatc
         "success": True,
         "video_id": "video-123",
         "video_url": "https://www.youtube.com/watch?v=video-123",
-        "privacy_status": "unlisted",
+        "privacy_status": "public",
     }
     assert captured["body"]["snippet"] == {
         "title": "Example video",
         "description": "description",
         "categoryId": "22",
     }
-    assert captured["body"]["status"] == {"privacyStatus": "unlisted"}
+    assert captured["body"]["status"] == {
+        "privacyStatus": "public",
+        "selfDeclaredMadeForKids": False,
+    }
     assert captured["media_body"] == ("upload", "clip.mp4")
+    assert youtube_service.get_status()["self_declared_made_for_kids"] is False
 
 
 def test_publish_video_rejects_invalid_privacy_before_upload(tmp_path, monkeypatch):
@@ -164,6 +168,7 @@ def test_youtube_publish_api_converts_product_image_and_uploads(tmp_path, monkey
 
 
 def test_sheet1_scheduler_publishes_youtube_slideshow(monkeypatch):
+    monkeypatch.setattr(config, "YOUTUBE_DEFAULT_PRIVACY", "public")
     headers = [
         "Scheduled_Time",
         "Platforms",
@@ -237,7 +242,7 @@ def test_sheet1_scheduler_publishes_youtube_slideshow(monkeypatch):
         return {
             "video_id": "scheduled-123",
             "video_url": "https://www.youtube.com/watch?v=scheduled-123",
-            "privacy_status": "unlisted",
+            "privacy_status": "public",
         }
 
     monkeypatch.setattr(youtube_service, "publish_video", fake_publish_video)
@@ -249,7 +254,7 @@ def test_sheet1_scheduler_publishes_youtube_slideshow(monkeypatch):
         "video_path": "scheduled.mp4",
         "title": "Sheet video",
         "description": "Scheduled description\n\n#scheduled",
-        "privacy_status": "unlisted",
+        "privacy_status": "public",
     }
     assert (
         2,

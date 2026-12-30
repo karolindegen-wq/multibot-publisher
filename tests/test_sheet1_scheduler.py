@@ -432,6 +432,7 @@ def test_public_sheet1_media_endpoint_serves_jpeg(tmp_path, monkeypatch):
 
 
 def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
+    monkeypatch.setattr(config, "YOUTUBE_DEFAULT_PRIVACY", "public")
     headers = [
         "Scheduled_Time",
         "Platforms",
@@ -574,7 +575,7 @@ def test_multi_image_row_hands_carousel_and_slideshow_to_platforms(monkeypatch):
         (image_paths, "SHEET1-R2"),
         (image_paths, "youtube_SHEET1-R2"),
     ]
-    assert handoffs["youtube"]["privacy_status"] == "unlisted"
+    assert handoffs["youtube"]["privacy_status"] == "public"
     assert result["results"][0]["outcomes"] == {
         "instagram": "success",
         "facebook": "success",

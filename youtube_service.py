@@ -16,6 +16,7 @@ AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 UPLOAD_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 PRIVACY_STATUSES = {"private", "unlisted", "public"}
+SELF_DECLARED_MADE_FOR_KIDS = False
 AUTH_STATE_MAX_AGE_SECONDS = 600
 
 
@@ -39,6 +40,7 @@ def get_status() -> dict[str, object]:
         "redirect_uri": redirect_uri,
         "default_category_id": config.YOUTUBE_DEFAULT_CATEGORY_ID,
         "default_privacy": config.YOUTUBE_DEFAULT_PRIVACY,
+        "self_declared_made_for_kids": SELF_DECLARED_MADE_FOR_KIDS,
     }
 
 
@@ -195,7 +197,10 @@ def publish_video(
             "description": (description or "")[:5000],
             "categoryId": category,
         },
-        "status": {"privacyStatus": privacy},
+        "status": {
+            "privacyStatus": privacy,
+            "selfDeclaredMadeForKids": SELF_DECLARED_MADE_FOR_KIDS,
+        },
     }
     try:
         uploaded = (
