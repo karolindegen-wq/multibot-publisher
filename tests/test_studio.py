@@ -20,6 +20,42 @@ def _make_solid_image(path: Path, rgb: tuple[int, int, int]) -> str:
     return str(path)
 
 
+def test_google_credentials_loader_uses_render_secret_file(tmp_path, monkeypatch):
+    secret_file = tmp_path / "render-secret-credentials.json"
+    secret_file.write_text('{"type": "service_account"}', encoding="utf-8")
+    monkeypatch.setattr(config, "GOOGLE_CREDS_JSON", "")
+    monkeypatch.setattr(config, "GOOGLE_CREDS_FILE", "missing-credentials.json")
+    monkeypatch.setattr(config, "GOOGLE_APPLICATION_CREDENTIALS", "")
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path / "app")
+    monkeypatch.setattr(
+        sheets_service, "RENDER_SECRET_CREDENTIALS_FILE", secret_file
+    )
+
+    credentials, path = sheets_service._get_creds_dict_or_file()
+
+    assert credentials is None
+    assert path == secret_file
+    assert sheets_service._has_google_creds()
+
+
+def test_google_credentials_loader_supports_google_application_credentials(
+    tmp_path, monkeypatch
+):
+    credentials_file = tmp_path / "service-account.json"
+    credentials_file.write_text('{"type": "service_account"}', encoding="utf-8")
+    monkeypatch.setattr(config, "GOOGLE_CREDS_JSON", "")
+    monkeypatch.setattr(config, "GOOGLE_CREDS_FILE", "missing-credentials.json")
+    monkeypatch.setattr(
+        config, "GOOGLE_APPLICATION_CREDENTIALS", str(credentials_file)
+    )
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path / "app")
+
+    credentials, path = sheets_service._get_creds_dict_or_file()
+
+    assert credentials is None
+    assert path == credentials_file
+
+
 def test_original_preserved_and_separate_from_ai_versions(tmp_path):
     db = tmp_path / "test.db"
     database.init_db(db)

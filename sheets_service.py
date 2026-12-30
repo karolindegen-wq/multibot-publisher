@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover
     MediaIoBaseDownload = None
 
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+RENDER_SECRET_CREDENTIALS_FILE = Path("/etc/secrets/credentials.json")
 
 MIME_TO_EXT = {
     "image/jpeg": ".jpg",
@@ -65,9 +66,20 @@ def _get_creds_dict_or_file() -> tuple[Optional[dict[str, Any]], Optional[Path]]
             return json.loads(config.GOOGLE_CREDS_JSON), None
         except Exception:
             pass
-    p = Path(config.GOOGLE_CREDS_FILE)
-    if p.exists():
-        return None, p
+    configured_paths = (
+        config.GOOGLE_CREDS_FILE,
+        config.GOOGLE_APPLICATION_CREDENTIALS,
+    )
+    candidate_paths = [Path(path) for path in configured_paths if path]
+    candidate_paths.extend(
+        (
+            Path(config.BASE_DIR) / "credentials.json",
+            RENDER_SECRET_CREDENTIALS_FILE,
+        )
+    )
+    for path in candidate_paths:
+        if path.is_file():
+            return None, path
     return None, None
 
 

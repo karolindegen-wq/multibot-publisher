@@ -24,6 +24,7 @@ SHEET_NAME = os.getenv("SHEET_NAME", "ContentCalendar").strip()
 SCHEDULER_TAB = os.getenv("SCHEDULER_TAB", "Sheet1").strip()
 HEADER_ROW = int(os.getenv("SHEET_HEADER_ROW", "1"))
 GOOGLE_CREDS_FILE = os.getenv("GOOGLE_CREDS_FILE", "credentials.json").strip()
+GOOGLE_APPLICATION_CREDENTIALS = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
 GOOGLE_CREDS_JSON = os.getenv("GOOGLE_CREDS_JSON", "").strip()
 
 # Public base URL (e.g., https://your-app.onrender.com) for automatic OAuth callback
